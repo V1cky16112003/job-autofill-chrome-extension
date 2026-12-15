@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Job Autofill</title>
+<link rel="stylesheet" href="panel.css">
+<main>
+  <button id="fill" class="primary">Fill this page</button>
+  <p id="status" role="status">Open a job application form, then press Fill. You always press Submit yourself.</p>
+  <section id="results"></section>
+
+  <details id="setup">
+    <summary>My profile</summary>
+    <form id="profile">
+      <label>First name <input name="firstName" autocomplete="given-name" required></label>
+      <label>Last name <input name="lastName" autocomplete="family-name" required></label>
+      <label>Preferred name <input name="preferredName"></label>
+      <label>Email <input name="email" type="email" required></label>
+      <label>Phone, with country code <input name="phone" type="tel" placeholder="+44 7700 900123"></label>
+      <label>Country <input name="country" placeholder="United Kingdom"></label>
+      <label>City and country <input name="location" placeholder="London, United Kingdom"></label>
+      <label>LinkedIn URL <input name="linkedin" type="url"></label>
+      <label>GitHub URL <input name="github" type="url"></label>
+      <label>Website URL <input name="website" type="url"></label>
+      <label>Current company <input name="company"></label>
+      <label>CV (PDF) <input id="cv" type="file" accept="application/pdf"></label>
+      <p id="cvName"></p>
+      <label class="check"><input name="useAi" type="checkbox"> Draft open questions with Claude. This sends your profile, CV and the job advert to the Claude API.</label>
+      <button>Save profile</button>
+    </form>
+  </details>
+  <details>
+    <summary>Saved answers</summary>
+    <ul id="saved"></ul>
+  </details>
+</main>
+<script type="module" src="panel.js"></script>
+</html>

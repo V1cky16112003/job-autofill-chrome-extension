@@ -1,0 +1,52 @@
+# Job Autofill
+
+A Chrome extension that fills job application forms from your profile. You check the form and press Submit yourself.
+
+Supported: Greenhouse, Lever and Ashby. Other sites use a generic scanner, and Chrome asks for permission per site.
+
+## Set up
+
+1. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select the `extension` folder.
+2. Click the extension icon, fill in **My profile**, add your CV as a PDF and save.
+3. Open an application form and press **Fill this page**.
+
+This works without AI. Anything it cannot answer is listed under "Needs you"; answers you give there are remembered for that exact question.
+
+## AI drafts (optional)
+
+Open questions can be drafted by Claude through a small backend on your computer.
+
+    npm install
+    go install github.com/anthropics/anthropic-cli/v2/cmd/ant@latest   # once
+    ant auth login      # or set ANTHROPIC_API_KEY
+    npm run server
+
+Then tick **Draft open questions with Claude** in your profile. API use is billed to your Claude Console account.
+
+## Rules it follows
+
+- It never submits, never ticks legal agreements and never replaces text already in a field.
+- Visa, pay, diversity and similar questions never go to the AI. They use your saved answer or stay blank.
+- Your profile and CV are stored unencrypted in this Chrome profile. With AI on, they and the job advert go to the Claude API.
+- Job sites may upload your CV, or save typed answers as a draft, as soon as fields are filled and before you submit.
+
+## Files
+
+| File | Job |
+|---|---|
+| `extension/engine.js` | Reads and fills the form on the page |
+| `extension/match.js` | Decides where each answer comes from |
+| `extension/panel.js` | Side panel |
+| `server/server.js` | Local backend that calls Claude |
+
+## Tests
+
+    npx playwright install chromium
+    npm test
+    node test/live.mjs <application form URL> ...
+
+The live test uses made-up details and blocks every request that could send data to the site.
+
+## Before going public
+
+Add user accounts and limits to the backend, a privacy policy, and Workday support.

@@ -1,0 +1,15 @@
+{
+  "name": "job-autofill",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "server": "node server/server.js",
+    "test": "node --test test/match.test.js test/engine.test.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.21.0"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.0"
+  }
+}

@@ -1,0 +1,196 @@
+import { norm, resolve, checkAnswer, isConsent } from './match.js';
+
+const $ = (id) => document.getElementById(id);
+const status = (t) => ($('status').textContent = t);
+const load = async () => ({ profile: {}, saved: {}, cv: null, ...(await chrome.storage.local.get(['profile', 'saved', 'cv'])) });
+const make = (tag, props, ...kids) => {
+  const el = Object.assign(document.createElement(tag), props);
+  el.append(...kids);
+  return el;
+};
+
+// ---- talking to the page ----
+let tabId;
+const run = (target, func, ...args) => chrome.scripting.executeScript({ target: { tabId, ...target }, func, args });
+
+async function connect() {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (!/^https:/.test(tab?.url ?? '')) throw new Error('Open a job application page first.');
+  const origins = [`${new URL(tab.url).origin}/*`];
+  if (!(await chrome.permissions.contains({ origins })) && !(await chrome.permissions.request({ origins })))
+    throw new Error('I need permission for this site to fill its form.');
+  tabId = tab.id;
+  await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['engine.js'] });
+}
+
+async function askAi(fields, { profile, cv }) {
+  // An embedded form has the questions; the page around it has the advert.
+  const texts = await run({ frameIds: [...new Set([0, fields[0].frameId])] }, () => jobFill.jobText());
+  const jobText = texts.map((t) => t.result ?? '').join('\n\n');
+  const { useAi, ...facts } = profile;
+  const questions = fields.map((f, i) => ({
+    id: String(i), question: f.label, help: f.help, type: f.type, multiple: f.multiple,
+    // Huge lists (every university) cost too much to send; the page still checks the match.
+    ...(f.options.length && f.options.length <= 300 && { options: f.options }),
+  }));
+  let res;
+  try {
+    res = await fetch('http://127.0.0.1:8787/answers', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ questions, jobText, profile: facts, cv: cv?.base64 }),
+    });
+  } catch {
+    throw new Error('The backend is not running. Start it with "npm run server".');
+  }
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error);
+  return new Map(body.answers.map((a) => [fields[Number(a.id)], a.values]));
+}
+
+async function write(fields, cv) {
+  for (const frameId of new Set(fields.map((f) => f.frameId))) {
+    const here = fields.filter((f) => f.frameId === frameId);
+    const [{ result }] = await run({ frameIds: [frameId] }, (a, c) => jobFill.fill(a, c), here.map(({ id, values }) => ({ id, values })), cv);
+    for (const f of here) {
+      f.done = result?.[f.id] === true;
+      f.gone = result?.[f.id] === null;
+      if (!f.done) f.reason = `Could not enter: ${f.values.join(', ')}`;
+    }
+  }
+}
+
+async function fillPage(retried = false) {
+  const data = await load();
+  if (!data.profile.email) {
+    $('setup').open = true;
+    return status('Add your profile below first.');
+  }
+  $('results').replaceChildren();
+  status('Reading the form…');
+  await connect();
+  // A company page often embeds the real form. Then ignore the page's own search and newsletter boxes.
+  const all = await run({ allFrames: true }, () => globalThis.jobFill?.known);
+  const known = all.filter((f) => f.result);
+  const frameIds = (known.length ? known : all.filter((f) => f.result === false)).map((f) => f.frameId);
+  const frames = await run({ frameIds }, () => jobFill.scan());
+  const fields = frames.flatMap(({ frameId, result }) => (result ?? []).map((f) => ({ ...f, frameId })));
+  if (!fields.length) return status('No form found here. If the page has an Apply button, press it first, then try again.');
+
+  const unknown = [];
+  for (const f of fields) {
+    if (f.current) { f.done = true; f.source = 'already there'; continue; }
+    const r = resolve(f, data.profile, data.saved);
+    if (!r) unknown.push(f);
+    else if (f.type === 'file' && r.values && !data.cv) f.reason = 'Add your CV to your profile';
+    else Object.assign(f, r);
+  }
+  status('Filling in your details…');
+  const ready = fields.filter((f) => f.values && !f.done);
+  // CV first: some sites read it and fill boxes themselves.
+  await write(ready.filter((f) => f.type === 'file'), data.cv);
+  await write(ready.filter((f) => f.type !== 'file'), null);
+
+  // A page that is still loading can swap its boxes or ignore us. Give it a moment, then start over once.
+  if (!retried && ready.length && (ready.some((f) => f.gone) || ready.every((f) => !f.done))) {
+    await new Promise((r) => setTimeout(r, 2000));
+    return fillPage(true);
+  }
+
+  let problem = '';
+  if (unknown.length && data.profile.useAi) {
+    status(`Drafting ${unknown.length} answers with Claude…`);
+    try {
+      const answers = await askAi(unknown, data);
+      for (const f of unknown) {
+        const values = checkAnswer(f, answers.get(f));
+        if (values.length) Object.assign(f, { values, source: 'Claude draft' });
+        else f.reason = 'Not covered by your CV or profile';
+      }
+      await write(unknown.filter((f) => f.values), null);
+    } catch (e) {
+      problem = ` ${e.message}`;
+    }
+  }
+  for (const f of unknown) if (!f.done) f.reason ??= 'Needs your answer';
+  show(fields);
+  status(`${fields.filter((f) => f.done).length} of ${fields.length} fields filled. Check them, then submit yourself.${problem}`);
+}
+
+// ---- results ----
+const jump = (f) => make('button', { className: 'jump', type: 'button', onclick: () => run({ frameIds: [f.frameId] }, (id) => jobFill.focus(id), f.id) }, f.label || 'Unlabelled field');
+
+function answerForm(f) {
+  const listed = f.options.length > 0 && !f.multiple;
+  const input = listed ? make('select', {}, make('option', { value: '' }, 'Choose…'), ...f.options.map((o) => make('option', {}, o))) : make('input', {});
+  input.required = true;
+  input.setAttribute('aria-label', `Answer: ${f.label}`);
+  return make('form', {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      f.values = [input.value];
+      await write([f], null);
+      if (!f.done) return status(f.reason);
+      const { saved } = await load();
+      await chrome.storage.local.set({ saved: { ...saved, [norm(f.label)]: f.values } });
+      f.source = 'saved';
+      e.target.closest('li').replaceChildren(jump(f), make('small', {}, 'Filled and remembered for this exact question'));
+      showSaved();
+    },
+  }, input, make('button', {}, 'Fill and save'));
+}
+
+function show(fields) {
+  const missed = fields.filter((f) => !f.done).sort((a, b) => b.required - a.required);
+  const done = fields.filter((f) => f.done);
+  const canAnswer = (f) => f.type !== 'file' && !f.multiple && f.label && !isConsent(f);
+  const section = (title, list, row) => (list.length ? [make('h2', {}, `${title} (${list.length})`), make('ul', {}, ...list.map((f) => make('li', {}, ...row(f))))] : []);
+  $('results').replaceChildren(
+    ...section('Needs you', missed, (f) => [jump(f), make('small', {}, `${f.required ? 'Required. ' : ''}${f.reason}`), ...(canAnswer(f) ? [answerForm(f)] : [])]),
+    ...section('Filled', done, (f) => [jump(f), make('small', {}, `From: ${f.source}`)]),
+  );
+}
+
+async function showSaved() {
+  const { saved } = await load();
+  $('saved').replaceChildren(
+    ...(Object.keys(saved).length ? [] : [make('li', {}, 'None yet. Answer a question under "Needs you" to save it.')]),
+    ...Object.entries(saved).map(([q, v]) => make('li', {}, q, make('small', {}, v.join(', ')), make('button', {
+      onclick: async () => {
+        const now = (await load()).saved;
+        delete now[q];
+        await chrome.storage.local.set({ saved: now });
+        showSaved();
+      },
+    }, 'Delete'))),
+  );
+}
+
+// ---- profile ----
+$('fill').onclick = async () => {
+  $('fill').disabled = true;
+  try { await fillPage(); } catch (e) { status(e.message); }
+  $('fill').disabled = false;
+};
+
+$('profile').onsubmit = async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  const profile = Object.fromEntries([...form.elements].filter((i) => i.name).map((i) => [i.name, i.type === 'checkbox' ? i.checked : i.value.trim()]));
+  const update = { profile };
+  const file = $('cv').files[0];
+  if (file) {
+    if (file.size > 10 * 1024 * 1024) return status('That CV is over 10 MB.');
+    const url = await new Promise((ok, no) => Object.assign(new FileReader(), { onload() { ok(this.result); }, onerror: no }).readAsDataURL(file));
+    update.cv = { name: file.name, base64: url.split(',')[1] };
+    $('cvName').textContent = `Saved CV: ${file.name}`;
+  }
+  await chrome.storage.local.set(update);
+  $('setup').open = false;
+  status('Profile saved.');
+};
+
+const { profile, cv } = await load();
+for (const i of $('profile').elements) if (i.name in profile) i.type === 'checkbox' ? (i.checked = profile[i.name]) : (i.value = profile[i.name]);
+if (cv) $('cvName').textContent = `Saved CV: ${cv.name}`;
+$('setup').open = !profile.email;
+showSaved();
