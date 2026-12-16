@@ -3,13 +3,14 @@
   "name": "Job Autofill",
   "version": "0.1.0",
   "description": "Fills job application forms from your profile. You review and submit.",
-  "minimum_chrome_version": "116",
+  "minimum_chrome_version": "117",
   "permissions": ["storage", "unlimitedStorage", "scripting", "sidePanel", "tabs"],
   "host_permissions": [
     "https://*.greenhouse.io/*",
     "https://jobs.lever.co/*",
     "https://jobs.eu.lever.co/*",
     "https://jobs.ashbyhq.com/*",
+    "https://*.myworkdayjobs.com/*",
     "http://127.0.0.1:8787/*"
   ],
   "optional_host_permissions": ["https://*/*"],

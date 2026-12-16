@@ -17,6 +17,7 @@ globalThis.jobFill ??= (() => {
     { host: /(^|\.)greenhouse\.io$/, root: '#application-form, form', question: '.field-wrapper, .phone-input__country, .phone-input__phone', title: '.upload-label, label' },
     { host: /(^|\.)lever\.co$/, root: '#application-form', question: '.application-question', title: '.application-label' },
     { host: /(^|\.)ashbyhq\.com$/, root: '#form', question: '[data-field-path]', title: '.ashby-application-form-question-title' },
+    { host: /(^|\.)myworkday(jobs|site)\.com$/, workday: true, root: '[data-automation-id=applyFlowPage]', question: '[data-automation-id^=formField-]', title: 'legend, label' },
   ];
   const site = SITES.find((s) => s.host.test(location.hostname)) ?? {};
 
@@ -53,12 +54,17 @@ globalThis.jobFill ??= (() => {
     return ownLabel(el) || el.getAttribute('placeholder') || '';
   }
 
+  const auto = (id, root = document) => [...root.querySelectorAll(`[data-automation-id="${id}"]`)];
+  const isDate = (el) => /^dateSection(Month|Day|Year)-input$/.test(el.dataset.automationId);
+  const inSearch = (el) => el.closest('[data-automation-id=multiSelectContainer]');
+  const chosenItems = (box) => auto('selectedItem', box);
+
   const isCombo = (el) => el.getAttribute('role') === 'combobox' || el.getAttribute('aria-haspopup') === 'listbox';
   // Only this control's own menu. Pages can hold other, hidden option lists.
   function menuOptions(el) {
     const list = el.getRootNode().getElementById?.(el.getAttribute('aria-controls') || el.getAttribute('aria-owns') || '');
     const scope = list ?? el.closest('.select-shell, .select__container');
-    return [...(scope?.querySelectorAll('[role=option]') ?? [])].filter(shown);
+    return [...(scope?.querySelectorAll('[role=option]:not([aria-disabled=true])') ?? [])].filter(shown);
   }
   const click = (el) => {
     for (const t of ['mousedown', 'mouseup']) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, button: 0 }));
@@ -85,6 +91,7 @@ globalThis.jobFill ??= (() => {
     await wait(30);
   }
   const comboValue = (el) =>
+    el.tagName === 'BUTTON' ? (el.value && text(el)) :
     text(el.closest('.select__control')?.querySelector('.select__single-value, .select__multi-value')) || el.value || '';
 
   function setValue(el, value) {
@@ -98,17 +105,47 @@ globalThis.jobFill ??= (() => {
   let fields = [];
   const uploaded = new Map(); // Sites often empty the input after taking a file; do not send it twice.
 
+  const signIn = () => !!site.workday && auto('signInContent').some(shown);
+
+  // Workday names its boxes the same in every language: "name--legalName--firstName", "workExperience-107--jobTitle".
+  function workdayFacts(f, q) {
+    f.box = q;
+    const id = q?.dataset.fkitId || f.els[0].id;
+    const [, kind, n, key] = id.match(/^([A-Za-z]+)(?:-(\d+))?--(.+)$/) ?? [];
+    if (n) f.entry = { kind, n };
+    f.key = key?.replace(/-dateSection\w+-input$/, '');
+    // Only these steps hold ordinary questions. The rest are diversity, disability and signatures.
+    f.private = !q?.closest('[data-automation-id*=MyInfo], [data-automation-id*=MyExp], [data-automation-id*=Questions]') &&
+      !/^(name|address|phoneNumber|emailAddress|source|previousWorker|country|workExperience|education|webAddress|skills|socialNetworkAccounts|\w*Questionnaire)$/.test(kind);
+  }
+
+  const SECTIONS = { workExperience: 'Work-Experience-section', education: 'Education-section', webAddress: 'Websites-section' };
+  /** Opens empty entries under Work Experience, Education or Websites. "Add" is the only page button this ever presses. */
+  async function addEntries(kind, count) {
+    const section = document.querySelector(`[role=group][aria-labelledby="${SECTIONS[kind]}"]`);
+    const panels = () => section.querySelectorAll('[role=group][aria-labelledby$="-panel"]').length;
+    for (let i = 0; section && i < count; i++) {
+      const before = panels();
+      const add = auto('add-button', section).at(-1);
+      if (!shown(add)) return;
+      add.click();
+      if (!(await until(() => panels() > before))) return;
+    }
+  }
+
   async function scan() {
     fields = [];
+    if (signIn()) return [];
     const root = (site.root && document.querySelector(site.root)) || document.body;
     const groups = new Map();
-    for (const el of root.querySelectorAll('input, textarea, select, [class*=input-yesno]')) {
+    for (const el of root.querySelectorAll(`input, textarea, select, [class*=input-yesno]${site.workday ? ', button[aria-haspopup=listbox]' : ''}`)) {
       if (el.disabled || el.readOnly || el.getAttribute('aria-hidden') === 'true') continue;
       const yesno = el.matches('div');
       if (!yesno && el.closest('[class*=input-yesno]')) continue;
-      const t = yesno ? 'yesno' : el.type;
+      const t = yesno ? 'yesno' : el.tagName === 'BUTTON' ? 'combo' : el.type;
       if (['hidden', 'password', 'submit', 'button', 'reset', 'image', 'search'].includes(t)) continue;
-      if (/captcha|turnstile/i.test(`${el.name} ${el.id}`)) continue;
+      // Trap boxes: a person never sees or fills these.
+      if (/captcha|turnstile|beecatcher/i.test(`${el.name} ${el.id} ${el.dataset.automationId}`) || /robots only/i.test(ownLabel(el))) continue;
       // Every real upload belongs to a question; loose ones are the site's own "autofill from CV" box.
       if (t === 'file' && site.question && !el.closest(site.question)) continue;
       // Upload inputs are normally invisible, but the form around them must not be.
@@ -116,15 +153,16 @@ globalThis.jobFill ??= (() => {
       const choice = t === 'radio' || t === 'checkbox';
       if (t !== 'file' && !shown(el) && !(choice && shown(el.parentElement))) continue;
       const wrapper = el.closest(site.question ?? 'fieldset, [role=group]');
-      const k = choice ? (t === 'checkbox' && wrapper) || (el.name && `${t}:${el.name}`) || el : el;
+      const k = choice ? (t === 'checkbox' && wrapper) || (el.name && `${t}:${el.name}`) || el : isDate(el) ? wrapper : el;
       groups.has(k) ? groups.get(k).push(el) : groups.set(k, [el]);
     }
     for (const els of groups.values()) {
       const el = els[0];
-      const type = el.matches('div') ? 'yesno' : el.tagName === 'SELECT' ? 'select' : isCombo(el) ? 'combo' : el.tagName === 'TEXTAREA' ? 'textarea' : el.type;
-      const label = labelOf(els);
+      const type = el.matches('div') ? 'yesno' : isDate(el) ? 'date' : inSearch(el) ? 'search' : el.tagName === 'SELECT' ? 'select' : isCombo(el) ? 'combo' : el.tagName === 'TEXTAREA' ? 'textarea' : el.type;
+      const label = site.workday && el.type === 'file' && el.closest('[data-automation-id=attachments-FileUpload]') ? 'Resume/CV' : labelOf(els);
       const f = { els, type, label, help: byIds(el, 'aria-describedby').slice(0, 600), options: [], multiple: type === 'checkbox' || !!el.multiple };
       const q = site.question && el.closest(site.question);
+      if (site.workday) workdayFacts(f, q);
       f.required = els.some((e) => e.required || e.getAttribute('aria-required') === 'true') || /[*✱]\s*$/.test(label) || !!q?.querySelector('.required, [class*=_required_]');
       if (q) f.help ||= text(q.querySelector('[id$=-description], [class*=question-description]')).slice(0, 600);
       if (type === 'select') {
@@ -136,22 +174,24 @@ globalThis.jobFill ??= (() => {
       } else if (type === 'radio' || type === 'checkbox') {
         f.choices = els.map((e) => [[...(e.labels ?? [])].map(text).join(' ') || e.getAttribute('aria-label') || e.value, e]);
         f.current = f.choices.filter(([, e]) => e.checked).map(([t]) => t).join(', ');
-      } else if (type === 'combo') {
+      } else if (type === 'date') f.current = els.map((e) => e.value).filter(Boolean).join('/');
+      else if (type === 'search') f.current = chosenItems(q).map(text).join(', ');
+      else if (type === 'combo') {
         f.current = comboValue(el);
         if (!f.current) {
           f.options = (await openMenu(el)).map(text);
           await closeMenu(el);
         }
-      } else if (type === 'file') f.current = el.files.length ? el.files[0].name : text(document.body).includes(uploaded.get(label)) ? uploaded.get(label) : '';
+      } else if (type === 'file') f.current = el.files.length ? el.files[0].name : q && auto('file-upload-item-name', q).length ? text(auto('file-upload-item-name', q)[0]) : text(document.body).includes(uploaded.get(label)) ? uploaded.get(label) : '';
       else f.current = el.value;
       if (f.choices) f.options = f.choices.map(([t]) => t);
       fields.push(f);
     }
-    return fields.map(({ els, choices, ...f }, id) => ({ id, ...f }));
+    return fields.map(({ els, choices, box, ...f }, id) => ({ id, ...f }));
   }
 
   // shortcut: knows UK and US spellings only, add others when a site uses codes for them.
-  const COUNTRY = { gbr: 'united kingdom', gb: 'united kingdom', uk: 'united kingdom', usa: 'united states', us: 'united states' };
+  const COUNTRY = { gbr: 'united kingdom', 'great britain': 'united kingdom', 'united states of america': 'united states', gb: 'united kingdom', uk: 'united kingdom', usa: 'united states', us: 'united states' };
   const country = (s) => COUNTRY[norm(s)] ?? norm(s);
   function pick(options, wanted) {
     const w = norm(wanted);
@@ -159,14 +199,14 @@ globalThis.jobFill ??= (() => {
     const parts = (s) => s.split(',');
     const place = (s) => `${norm(parts(s)[0])}|${country(parts(s).at(-1))}`;
     return (
-      options.find((o) => norm(text(o)) === w || bare(o) === w) ??
+      options.find((o) => norm(text(o)) === w || country(bare(o)) === country(wanted)) ??
       (wanted.includes(',') ? options.find((o) => place(text(o)) === place(wanted)) : undefined)
     );
   }
 
   async function fillCombo(el, value) {
     let option = pick(await openMenu(el), value);
-    if (!option) {
+    if (!option && el.tagName !== 'BUTTON') {
       // Try the city, then the country alone: some "Location" boxes only list countries.
       for (const v of new Set([value, value.split(',').at(-1).trim()])) {
         setValue(el, v.split(',')[0]);
@@ -178,9 +218,65 @@ globalThis.jobFill ??= (() => {
       click(option);
       if (await until(() => comboValue(el) && !menuOptions(el).length, 1500)) return leave(el), true;
     }
-    setValue(el, '');
+    if (el.tagName !== 'BUTTON') setValue(el, '');
     await closeMenu(el);
     return false;
+  }
+
+  // A Workday list you search: type, press Enter, click the entry with exactly that name.
+  async function fillSearch(box, values) {
+    const input = box.querySelector('[data-automation-id=multiSelectContainer] input');
+    // Chosen entries and other lists' leftovers look like results too.
+    let old = new Set();
+    const rows = () => auto('promptOption').filter((o) => shown(o) && !old.has(o) && !o.closest('[data-automation-id=selectedItem]'));
+    // "Python (Programming Language)" is Python, but a plain "Python" comes first.
+    const pickEntry = (els, v) => pick(els, v) ?? els.find((o) => norm(text(o).replace(/\s*\([^)]*\)$/, '')) === norm(v));
+    const close = async () => {
+      setValue(input, '');
+      // Workday closes the list on a press on the page background, not on blur.
+      document.querySelector(site.root).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await until(() => !rows().length, 1000);
+    };
+    const missing = [];
+    for (const v of values) {
+      const before = chosenItems(box).map(text);
+      old = new Set(auto('promptOption'));
+      focusOn(input);
+      setValue(input, v.replace(/ *\(?\+\d+\)?$/, ''));
+      for (const type of ['keydown', 'keyup']) input.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+      const added = () => chosenItems(box).filter((c) => !before.includes(text(c)));
+      // With no match Workday lists everything again, so wait for the right name and ignore the rest.
+      const found = await until(() => added()[0] || pickEntry(rows(), v), 4000);
+      if (found && !added().length) {
+        click(found);
+        await until(() => added().length, 1500);
+      }
+      // When one entry fits the search, Workday picks it unasked. Take it out again if it is not ours.
+      for (const c of added()) if (!pickEntry([c], v)) auto('DELETE_charm', c)[0]?.click();
+      await close();
+      if (!pickEntry(chosenItems(box), v)) missing.push(v);
+    }
+    return missing.length ? missing : true;
+  }
+
+  // Workday redraws the date after each part, so find the boxes again every time.
+  async function fillDate(box, value) {
+    const [year, month, day] = value.split('-');
+    const parts = { Month: month, Day: day, Year: year };
+    const input = (p) => auto(`dateSection${p}-input`, box)[0];
+    const wanted = Object.keys(parts).filter(input);
+    if (wanted.some((p) => !parts[p])) return false;
+    // Changing one part can wipe another, so go round again until they all hold.
+    const wrong = () => wanted.filter((p) => Number(input(p)?.value) !== Number(parts[p]));
+    for (let i = 0; i < 3 && wrong().length; i++)
+      for (const p of wrong().reverse()) {
+        focusOn(input(p));
+        setValue(input(p), String(Number(parts[p])));
+        leave(input(p));
+        await wait(120);
+      }
+    return !wrong().length;
   }
 
   // Lever only accepts a location chosen from its list; plain typing looks filled but is not.
@@ -214,6 +310,8 @@ globalThis.jobFill ??= (() => {
       // Some sites clear the input after taking the file, then show its name.
       return !!(await until(() => el.files?.length || text(document.body).includes(cv.name), 2000));
     }
+    if (f.type === 'date') return fillDate(f.box, values[0]);
+    if (f.type === 'search') return fillSearch(f.box, values);
     if (f.type === 'combo') return fillCombo(el, values[0]);
     if (el.id === 'location-input' && document.querySelector('#selected-location')) return fillLeverLocation(el, values[0]);
     if (f.choices) {
@@ -257,7 +355,7 @@ globalThis.jobFill ??= (() => {
 
   /** The advert. Lever and Ashby keep it on the page above the form. */
   async function jobText() {
-    const parent = location.pathname.match(/^(.*)\/(apply|application)\/?$/)?.[1];
+    const parent = location.pathname.match(/^(.*)\/(?:apply(?:\/\w+)?|application)\/?$/)?.[1];
     if (parent) {
       try {
         const doc = new DOMParser().parseFromString(await (await fetch(parent)).text(), 'text/html');
@@ -270,5 +368,5 @@ globalThis.jobFill ??= (() => {
     return document.body.innerText.slice(0, 30000);
   }
 
-  return { known: !!site.host, scan, fill, focus, jobText };
+  return { known: !!site.host, steps: !!site.workday, signIn, addEntries, scan, fill, focus, jobText };
 })();

@@ -17,4 +17,6 @@ li form > :first-child { flex: 1; min-width: 0; }
 details { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 12px; }
 summary { cursor: pointer; font-weight: 600; }
 #profile label { display: block; margin-top: 10px; }
-#profile input:not([type=checkbox]) { width: 100%; }
+#profile input:not([type=checkbox]), #profile textarea { width: 100%; }
+fieldset { margin: 8px 0; border: 1px solid var(--line); border-radius: 6px; }
+fieldset button { margin-top: 10px; }

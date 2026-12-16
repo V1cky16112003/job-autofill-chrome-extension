@@ -18,10 +18,20 @@
       <label>Phone, with country code <input name="phone" type="tel" placeholder="+44 7700 900123"></label>
       <label>Country <input name="country" placeholder="United Kingdom"></label>
       <label>City and country <input name="location" placeholder="London, United Kingdom"></label>
+      <label>Street address <input name="address" autocomplete="street-address"></label>
+      <label>Postcode <input name="postcode"></label>
+      <label>County, state or region <input name="region"></label>
       <label>LinkedIn URL <input name="linkedin" type="url"></label>
       <label>GitHub URL <input name="github" type="url"></label>
       <label>Website URL <input name="website" type="url"></label>
       <label>Current company <input name="company"></label>
+      <label>Skills, separated by commas <input name="skills" placeholder="Python, SQL"></label>
+      <h2>Work history, newest first</h2>
+      <div id="jobs"></div>
+      <button type="button" id="jobsAdd">Add a job</button>
+      <h2>Education, newest first</h2>
+      <div id="education"></div>
+      <button type="button" id="educationAdd">Add a school</button>
       <label>CV (PDF) <input id="cv" type="file" accept="application/pdf"></label>
       <p id="cvName"></p>
       <label class="check"><input name="useAi" type="checkbox"> Draft open questions with Claude. This sends your profile, CV and the job advert to the Claude API.</label>
@@ -33,5 +43,30 @@
     <ul id="saved"></ul>
   </details>
 </main>
+<template id="jobsRow">
+  <fieldset>
+    <legend>Job</legend>
+    <label>Job title <input data-key="title" required></label>
+    <label>Company <input data-key="company" required></label>
+    <label>Location <input data-key="location"></label>
+    <label>From <input data-key="from" type="month" required></label>
+    <label>To <input data-key="to" type="month"></label>
+    <label class="check"><input data-key="current" type="checkbox"> I work here now</label>
+    <label>What you did <textarea data-key="description" rows="4"></textarea></label>
+    <button type="button">Remove this job</button>
+  </fieldset>
+</template>
+<template id="educationRow">
+  <fieldset>
+    <legend>School</legend>
+    <label>School or university <input data-key="school" required></label>
+    <label>Degree <input data-key="degree" placeholder="Bachelor's Degree"></label>
+    <label>Field of study <input data-key="field"></label>
+    <label>Grade <input data-key="grade"></label>
+    <label>First year <input data-key="from" inputmode="numeric" pattern="\d{4}" placeholder="2021"></label>
+    <label>Last year <input data-key="to" inputmode="numeric" pattern="\d{4}" placeholder="2024"></label>
+    <button type="button">Remove this school</button>
+  </fieldset>
+</template>
 <script type="module" src="panel.js"></script>
 </html>

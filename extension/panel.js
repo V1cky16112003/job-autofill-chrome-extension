@@ -1,4 +1,4 @@
-import { norm, resolve, checkAnswer, isConsent } from './match.js';
+import { norm, resolve, checkAnswer, isConsent, matchEntries, wrongCountry } from './match.js';
 
 const $ = (id) => document.getElementById(id);
 const status = (t) => ($('status').textContent = t);
@@ -54,7 +54,8 @@ async function write(fields, cv) {
     for (const f of here) {
       f.done = result?.[f.id] === true;
       f.gone = result?.[f.id] === null;
-      if (!f.done) f.reason = `Could not enter: ${f.values.join(', ')}`;
+      // A list that took some entries answers with the ones it did not have.
+      if (!f.done) f.reason = `Could not enter: ${(Array.isArray(result?.[f.id]) ? result[f.id] : f.values).join(', ')}`;
     }
   }
 }
@@ -72,18 +73,32 @@ async function fillPage(retried = false) {
   const all = await run({ allFrames: true }, () => globalThis.jobFill?.known);
   const known = all.filter((f) => f.result);
   const frameIds = (known.length ? known : all.filter((f) => f.result === false)).map((f) => f.frameId);
-  const frames = await run({ frameIds }, () => jobFill.scan());
-  const fields = frames.flatMap(({ frameId, result }) => (result ?? []).map((f) => ({ ...f, frameId })));
+  const ask = async (func) => (await run({ frameIds }, func)).some((f) => f.result);
+  if (await ask(() => jobFill.signIn())) return status('Sign in or create your account on this page first. Then press Fill on each step.');
+  const scan = async () => (await run({ frameIds }, () => jobFill.scan())).flatMap(({ frameId, result }) => (result ?? []).map((f) => ({ ...f, frameId })));
+  const steps = await ask(() => jobFill.steps);
+  let problem = '';
+  let fields = await scan();
+  const more = steps ? Object.entries(matchEntries(fields, data.profile)) : [];
+  if (more.length) {
+    for (const [kind, count] of more) await run({ frameIds }, (k, n) => jobFill.addEntries(k, n), kind, count);
+    fields = await scan();
+    const left = Object.entries(matchEntries(fields, data.profile)).filter(([kind]) => fields.some((f) => kind !== 'webAddress' && f.key && ['skills', 'jobTitle', 'schoolName'].includes(f.key)));
+    if (left.length) problem = ` Could not add ${left.map(([kind, n]) => `${n} ${kind === 'education' ? 'school' : 'job'}${n > 1 ? 's' : ''}`).join(' and ')}: press Add on the page, then Fill again.`;
+  }
   if (!fields.length) return status('No form found here. If the page has an Apply button, press it first, then try again.');
 
   const unknown = [];
   for (const f of fields) {
+    const other = f.current && wrongCountry(f, data.profile);
+    if (other) { f.reason = `The page says ${f.current}, your profile says ${other}. Change it there if it is wrong`; continue; }
     if (f.current) { f.done = true; f.source = 'already there'; continue; }
     const r = resolve(f, data.profile, data.saved);
     if (!r) unknown.push(f);
     else if (f.type === 'file' && r.values && !data.cv) f.reason = 'Add your CV to your profile';
     else Object.assign(f, r);
   }
+  fields = fields.filter((f) => !f.skip);
   status('Filling in your details…');
   const ready = fields.filter((f) => f.values && !f.done);
   // CV first: some sites read it and fill boxes themselves.
@@ -96,7 +111,6 @@ async function fillPage(retried = false) {
     return fillPage(true);
   }
 
-  let problem = '';
   if (unknown.length && data.profile.useAi) {
     status(`Drafting ${unknown.length} answers with Claude…`);
     try {
@@ -108,16 +122,16 @@ async function fillPage(retried = false) {
       }
       await write(unknown.filter((f) => f.values), null);
     } catch (e) {
-      problem = ` ${e.message}`;
+      problem += ` ${e.message}`;
     }
   }
   for (const f of unknown) if (!f.done) f.reason ??= 'Needs your answer';
   show(fields);
-  status(`${fields.filter((f) => f.done).length} of ${fields.length} fields filled. Check them, then submit yourself.${problem}`);
+  status(`${fields.filter((f) => f.done).length} of ${fields.length} fields filled. ${steps ? 'Check them, press Save and Continue yourself, then press Fill again on the next step.' : 'Check them, then submit yourself.'}${problem}`);
 }
 
 // ---- results ----
-const jump = (f) => make('button', { className: 'jump', type: 'button', onclick: () => run({ frameIds: [f.frameId] }, (id) => jobFill.focus(id), f.id) }, f.label || 'Unlabelled field');
+const jump = (f) => make('button', { className: 'jump', type: 'button', onclick: () => run({ frameIds: [f.frameId] }, (id) => jobFill.focus(id), f.id) }, [f.label || 'Unlabelled field', f.item?.title ?? f.item?.school].filter(Boolean).join(' · '));
 
 function answerForm(f) {
   const listed = f.options.length > 0 && !f.multiple;
@@ -142,7 +156,7 @@ function answerForm(f) {
 function show(fields) {
   const missed = fields.filter((f) => !f.done).sort((a, b) => b.required - a.required);
   const done = fields.filter((f) => f.done);
-  const canAnswer = (f) => f.type !== 'file' && !f.multiple && f.label && !isConsent(f);
+  const canAnswer = (f) => f.type !== 'file' && !f.multiple && !f.entry && f.type !== 'date' && f.label && !isConsent(f);
   const section = (title, list, row) => (list.length ? [make('h2', {}, `${title} (${list.length})`), make('ul', {}, ...list.map((f) => make('li', {}, ...row(f))))] : []);
   $('results').replaceChildren(
     ...section('Needs you', missed, (f) => [jump(f), make('small', {}, `${f.required ? 'Required. ' : ''}${f.reason}`), ...(canAnswer(f) ? [answerForm(f)] : [])]),
@@ -166,6 +180,15 @@ async function showSaved() {
 }
 
 // ---- profile ----
+function addRow(list, values = {}) {
+  const row = $(`${list}Row`).content.firstElementChild.cloneNode(true);
+  for (const i of row.querySelectorAll('[data-key]')) i.type === 'checkbox' ? (i.checked = !!values[i.dataset.key]) : (i.value = values[i.dataset.key] ?? '');
+  row.querySelector('button').onclick = () => row.remove();
+  $(list).append(row);
+  return row;
+}
+for (const list of ['jobs', 'education']) $(`${list}Add`).onclick = () => addRow(list).querySelector('input').focus();
+
 $('fill').onclick = async () => {
   $('fill').disabled = true;
   try { await fillPage(); } catch (e) { status(e.message); }
@@ -176,6 +199,8 @@ $('profile').onsubmit = async (e) => {
   e.preventDefault();
   const form = e.target;
   const profile = Object.fromEntries([...form.elements].filter((i) => i.name).map((i) => [i.name, i.type === 'checkbox' ? i.checked : i.value.trim()]));
+  for (const list of ['jobs', 'education'])
+    profile[list] = [...$(list).children].map((row) => Object.fromEntries([...row.querySelectorAll('[data-key]')].map((i) => [i.dataset.key, i.type === 'checkbox' ? i.checked : i.value.trim()])));
   const update = { profile };
   const file = $('cv').files[0];
   if (file) {
@@ -191,6 +216,7 @@ $('profile').onsubmit = async (e) => {
 
 const { profile, cv } = await load();
 for (const i of $('profile').elements) if (i.name in profile) i.type === 'checkbox' ? (i.checked = profile[i.name]) : (i.value = profile[i.name]);
+for (const list of ['jobs', 'education']) for (const row of profile[list] ?? []) addRow(list, row);
 if (cv) $('cvName').textContent = `Saved CV: ${cv.name}`;
 $('setup').open = !profile.email;
 showSaved();

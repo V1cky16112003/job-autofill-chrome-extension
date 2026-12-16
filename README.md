@@ -2,7 +2,7 @@
 
 A Chrome extension that fills job application forms from your profile. You check the form and press Submit yourself.
 
-Supported: Greenhouse, Lever and Ashby. Other sites use a generic scanner, and Chrome asks for permission per site.
+Supported: Greenhouse, Lever, Ashby and Workday. Other sites use a generic scanner, and Chrome asks for permission per site.
 
 ## Set up
 
@@ -11,6 +11,13 @@ Supported: Greenhouse, Lever and Ashby. Other sites use a generic scanner, and C
 3. Open an application form and press **Fill this page**.
 
 This works without AI. Anything it cannot answer is listed under "Needs you"; answers you give there are remembered for that exact question.
+
+### Workday
+
+Sign in or create the account yourself, choose **Apply Manually**, and press Fill on each step. Press **Save and Continue** yourself.
+Fill in your work history, education and skills in **My profile**: "My Experience" comes from there. Skills must match Workday's own names, such as "Microsoft Excel".
+
+Workday support follows published notes and a mock page. It has not been run on a signed-in application yet.
 
 ## AI drafts (optional)
 
@@ -49,4 +56,4 @@ The live test uses made-up details and blocks every request that could send data
 
 ## Before going public
 
-Add user accounts and limits to the backend, a privacy policy, and Workday support.
+Add user accounts and limits to the backend and a privacy policy.
