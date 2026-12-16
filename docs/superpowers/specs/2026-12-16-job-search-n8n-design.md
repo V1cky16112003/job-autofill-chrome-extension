@@ -42,20 +42,21 @@ n8n does the triggers and the email. One Node script, `pipeline/run.mjs` in this
 1. `git pull` the data repo.
 2. Claim today: write the date and machine name, commit, push. If the push is rejected, pull and stop if the other machine claimed it. This is the lock.
 3. `node scan.mjs`.
-4. Take newly found roles, up to 10 a day. The rest wait for the next day.
-5. Score them one at a time with `claude -p` running `/career-ops oferta`.
-6. Merge the tracker, commit, push.
-7. Email the roles at 3.5 or higher: company, title, score, one-line verdict, link. No email if there are none, unless something failed.
+4. Pick up to 10 of the roles this design's scans have found and not yet scored. The existing inbox backlog is left alone. Choose with career-ops' ranking (`rank-pipeline.mjs`) if it can be limited to those rows, otherwise newest first. The rest wait.
+5. Score them one at a time with `claude -p` running `/career-ops oferta`. After each role, merge the tracker, commit and push.
+6. Email the roles at 3.5 or higher: company, title, score, one-line verdict, link. If there are none, send a one-line "nothing today" email, so a quiet day differs from a broken one.
 
-Progress is saved after each role, so a shutdown loses at most one.
+The email arrives when scoring finishes, not at log-in. Ten roles may take one to three hours (not yet measured). A claim with no progress push for an hour has expired: the other machine, or the same one after waking, takes over and continues with what is left.
+
+A posting career-ops declines to score (closed, unreadable, agency, blacklisted: its `needs_confirmation` result) is recorded as skipped with the reason, not as a failure.
 
 ### Manual run
 
-Same scoring and saving, without the daily claim or the limit. The result is emailed whatever the score. A link already scored returns the saved result. If the advert cannot be read, the email asks for the text to be pasted into the form. LinkedIn links will often need this.
+Same scoring and saving, without the daily claim or the limit. The result is emailed whatever the score. A link already scored returns the saved result. If career-ops declines to score it, the email says why; for an unreadable advert it asks for the text to be pasted into the form. LinkedIn links will often need this.
 
 ### Data repo
 
-A new private GitHub repo holds career-ops' user files: `cv.md`, `config/`, `portals.yml`, `data/`, `reports/`, `jds/`, `output/`, `modes/_profile.md`, `modes/_custom.md`, `interview-prep/`. Each machine points `CAREER_OPS_DATA_DIR` at its clone. career-ops itself is not edited.
+A new private GitHub repo holds career-ops' user files. The list comes from the User Layer table in career-ops' `DATA_CONTRACT.md` (including `voice-dna.md`, `writing-samples/`, `article-digest.md` and `batch/tracker-additions/`). Each machine points `CAREER_OPS_DATA_DIR` at its clone. career-ops itself is not edited.
 
 - One-time step: merge the PC's and Mac's existing files. Back both up first.
 - The custom CV template is in career-ops' `templates/`, outside the data folder. Both machines need a copy (matters in part 2).
@@ -64,22 +65,24 @@ A new private GitHub repo holds career-ops' user files: `cv.md`, `config/`, `por
 
 ### Safety
 
-- Advert text and links are untrusted: passed as files or arguments, never built into a shell command.
-- `claude -p` gets only the tools an evaluation needs.
-- n8n listens on 127.0.0.1 only. It needs the Execute Command node, which it blocks by default.
-- Email goes to your own address through n8n's Gmail node, signed in once on each machine.
+- Advert text and links are untrusted. n8n writes form input to a file, and the command it runs is fixed apart from an id n8n generates. No form value goes into a command string.
+- `run.mjs` passes `claude -p` its allowed tools on the command line, so both machines behave the same whatever their local settings.
+- n8n listens on 127.0.0.1 only. It needs the Execute Command and file-writing nodes unblocked.
+- Email goes to your own address through n8n's email node with a Gmail app password, entered once on each machine. The password stays in n8n, never in either repo.
 
 ## Each machine needs
 
-Node 24+, n8n, Claude Code signed in, career-ops, Git access to the data repo, the log-in start entry.
+Node 24+, n8n, Claude Code signed in, career-ops, this repo, Git access to the data repo, the imported workflow, a Gmail app password, the log-in start entry.
+
+The n8n workflow is exported as JSON and committed to this repo, so the two machines do not drift apart.
 
 ## Tests
 
-`run.mjs` tested with a fake `claude`: the daily claim, the daily limit, the 3.5 cut-off, no rescoring, and a failed evaluation.
+`run.mjs` tested with a fake `claude`: the daily claim and its expiry, the daily limit, the 3.5 cut-off, no rescoring, a skipped posting and a failed evaluation.
 
 ## To prove first
 
-1. One real background `oferta` run finishes without permission prompts, writes its report, and how long it takes. If this fails, the design changes.
+1. One real background `oferta` run, with the exact tool flags, finishes without permission prompts and writes its report. Time it. If this fails, the design changes.
 2. n8n's "instance started" trigger works as expected. If not, the hourly check covers it.
 
 ## Left to the builder
