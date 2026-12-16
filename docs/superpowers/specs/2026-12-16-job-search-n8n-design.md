@@ -4,7 +4,7 @@ Status: draft, waiting for approval.
 
 ## Why
 
-The first time the PC or Mac is used each day, email the roles that score 3.5 or higher, with links. On a job posting, one click in the extension reads the advert, scores it and, at 3.5 or higher, makes a tailored CV ready to autofill. Works on both machines with one shared history.
+The first time the PC or Mac is used each day, email the roles that score 3.5 or higher, with links. On a job posting, one click in the extension reads the advert and scores it; at 3.5 or higher a second button makes a tailored CV ready to autofill. Works on both machines with one shared history.
 
 Built in two stages: the daily email first, then the extension button.
 
@@ -52,15 +52,20 @@ A posting career-ops declines to score (closed, unreadable, agency, blacklisted:
 
 ### From the extension
 
-One click on **Analyse job**:
+**Analyse job**:
 
 1. The panel reads the advert with the existing `jobText()` and sends it with the page link to an n8n webhook, which replies at once with a job id.
-2. n8n runs `run.mjs`: score with `oferta`; at 3.5 or higher, make the CV with `/career-ops pdf`, telling it to go ahead despite career-ops' 4.0 advice. The advert's own text is used, so LinkedIn does not need fetching.
+2. n8n runs `run.mjs`, which scores with `oferta`. The advert's own text is used, so LinkedIn does not need fetching.
 3. The panel asks for status until done. The job continues if the panel is closed.
-4. It shows score, verdict and any skill gaps. The CV arrives as the **active CV**, named after the company and role, with a button to open it and one to go back to your main CV. Your main CV is never overwritten.
-5. **Fill this page** uses the active CV. It stays active when you move from the posting to the application form on another site, so the panel shows which CV it is above the Fill button.
+4. It shows score, verdict and any skill gaps. At 3.5 or higher it then shows a **Customise CV** button.
 
-Below 3.5 you get the score and no CV. A link already scored is not scored again; its CV is made if missing. If career-ops declines to score, the panel says why. A click does not count towards the daily limit and runs next, after any role being scored. Scoring and CV together take several minutes (not yet measured). The daily email needs no extension.
+**Customise CV**:
+
+1. `run.mjs` runs `/career-ops pdf`, telling it to go ahead despite career-ops' 4.0 advice.
+2. The CV arrives as the **active CV**, named after the company and role, with a button to open it and one to go back to your main CV. Your main CV is never overwritten.
+3. **Fill this page** uses the active CV. It stays active when you move from the posting to the application form on another site, so the panel shows which CV it is above the Fill button.
+
+Below 3.5 you get the score and no button. A link already scored is not scored again: it shows the saved score, with the button or the existing CV. If career-ops declines to score, the panel says why. A click does not count towards the daily limit and runs next, after any role being scored. Scoring and making the CV each take minutes (not yet measured). The daily email needs no extension.
 
 ### Data repo
 
