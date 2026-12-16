@@ -184,3 +184,19 @@ test('runClaude reports a failing process with its error text', async () => {
   const r = await runClaude({ careerOpsDir, dataDir: tmpdir(), claude: process.execPath }, '1');
   assert.notEqual(r.code, 0); assert.match(r.stdout, /bad option/);
 });
+
+test('a rejected CLI flag is not reported as signed out or out of usage', async (t) => {
+  const { config, deps } = setup(t, { claude: () => ({ code: 1, stdout: "error: unknown option '--x'\nUsage: claude [options]" }) });
+  await assert.rejects(analyse(config, deps, { url, jobText }), (e) => !(e instanceof ClaudeUnavailable));
+});
+
+test('a dealbreaker tracker row is merged before its number is released', async (t) => {
+  const { config, deps, calls } = setup(t, { claude: () => {
+    const dir = join(config.dataDir, 'batch', 'tracker-additions');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, '007-acme.tsv'), 'row');
+    return { code: 0, stdout: '{"result":"needs_confirmation: dealbreaker \\"bond\\" - rerun"}' };
+  } });
+  assert.equal((await analyse(config, deps, { url, jobText })).status, 'skipped');
+  assert.deepEqual(calls.sh, ['reserve-report-num.mjs', 'merge-tracker.mjs', released]);
+});
