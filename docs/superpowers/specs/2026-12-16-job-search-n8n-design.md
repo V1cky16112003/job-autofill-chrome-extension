@@ -1,6 +1,6 @@
 # Job search with n8n and the extension
 
-Status: draft, waiting for approval.
+Status: approved 2026-12-16.
 
 ## Why
 
