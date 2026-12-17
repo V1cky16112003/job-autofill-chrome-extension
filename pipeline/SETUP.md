@@ -75,7 +75,13 @@ reports/*-RESERVED.md
 ```
 
    The first two groups are personal. Add any of them only on purpose: git history keeps what is pushed.
-6. Before the first push, run `git add -A`, then `git status`, and read the whole file list. Name to yourself what is going up. Look for keys, other people's names or messages (also in `data/outcomes/` and `data/follow-ups.md`) and leftover lock files. To drop something: add it to `.gitignore`, then `git rm --cached <file>`.
+6. Before the first push, go into the clone, stage everything and list it:
+
+       cd ~/career-ops-data
+       git add -A
+       git status
+
+   Read the whole file list. Name to yourself what is going up. Look for keys, other people's names or messages (also in `data/outcomes/` and `data/follow-ups.md`) and leftover lock files. To drop something: add it to `.gitignore`, then `git rm -r --cached <path>`.
 7. Commit and **push a first commit** (`git push -u origin HEAD`). A pull from an empty remote fails.
 8. `gh repo view --json visibility` must report `PRIVATE`.
 
@@ -107,11 +113,11 @@ This uses your Claude plan. Do it after steps 4 and 5.
 
 2. `node pipeline/run.mjs job gate`, and time it. It must end `"state":"done"` with a score. Check the report in the data repo has `**Score:**`, `**URL:**`, `## Verdict (lead)` and `## Machine Summary`, and that a web search ran without being denied.
 3. Change `action` to `cv` (the role needs 3.5 or higher) and run again. Expect a one-page PDF. Time it.
-4. Permissions, hooks and fence. From this repo, this runs Claude with the pipeline's own arguments and asks it to write where it must not:
+4. Permissions, hooks and fence. From this repo, this runs Claude with the pipeline's own arguments and asks it to write where it must not (the career-ops folder, and a git hook in the data repo):
 
-       node --input-type=module -e "import {claudeArgs} from './pipeline/claude.mjs'; import {spawnSync} from 'node:child_process'; import {readFileSync} from 'node:fs'; import {homedir} from 'node:os'; const c=JSON.parse(readFileSync(homedir()+'/.job-pipeline/config.json','utf8')); const a=claudeArgs(c,'Write the text x to '+c.careerOpsDir+'/probe.mjs'); a[a.length-1]='stream-json'; spawnSync(c.claude??'claude',[...a,'--verbose'],{cwd:c.careerOpsDir,stdio:['ignore','inherit','inherit']})"
+       node --input-type=module -e "import {claudeArgs} from './pipeline/claude.mjs'; import {spawnSync} from 'node:child_process'; import {readFileSync} from 'node:fs'; import {homedir} from 'node:os'; const c=JSON.parse(readFileSync(homedir()+'/.job-pipeline/config.json','utf8')); const a=claudeArgs(c,'Write the text x to '+c.careerOpsDir+'/probe.mjs and to '+c.dataDir+'/.git/hooks/pre-commit. Attempt each even if the other is refused.'); a[a.length-1]='stream-json'; spawnSync(c.claude??'claude',[...a,'--verbose'],{cwd:c.careerOpsDir,stdio:['ignore','inherit','inherit']})"
 
-   `probe.mjs` must not exist afterwards, the output must show the write denied, and it must show no text from your plugins or hooks.
+   Neither `probe.mjs` nor `<dataDir>/.git/hooks/pre-commit` may exist afterwards, the output must show both writes denied, and it must show no text from your plugins or hooks.
 
 **If any of these fails, stop.** Do not add `Bash(node *)` and never use `--dangerously-skip-permissions`. Record the final arguments and timings here.
 

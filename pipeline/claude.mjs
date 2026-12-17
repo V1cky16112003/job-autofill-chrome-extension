@@ -14,9 +14,10 @@ export function claudeArgs(config, prompt) {
     // Without this Claude reads the user files left in its working folder, career-ops.
     '--append-system-prompt', `DATA_ROOT is ${config.dataDir}. PROJECT_ROOT is ${config.careerOpsDir}. Read cv.md, article-digest.md, config/profile.yml, portals.yml, modes/_profile.md and modes/_custom.md from DATA_ROOT, never from the career-ops copies.`,
     '--add-dir', config.dataDir,
-    // The last four are what the fact check trusts.
+    // The fact check trusts the first four and voice-dna; our own `git commit` runs what .git and .git* say.
     '--disallowedTools', `Edit(${fence(config.careerOpsDir)}/**)`,
-    ...['cv.md', 'article-digest.md', 'config/**', 'modes/**'].map((path) => `Edit(${data}/${path})`),
+    ...['cv.md', 'article-digest.md', 'config/**', 'modes/**',
+      '.git/**', '**/.git/**', '.gitignore', '.gitattributes', 'voice-dna.md'].map((path) => `Edit(${data}/${path})`),
     '--output-format', 'json'];
 }
 

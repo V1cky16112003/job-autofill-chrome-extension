@@ -58,7 +58,7 @@ test('Customise stores the CV with its company, and the main CV is untouched', a
   assert.equal(calls[0].method, 'POST');
   assert.equal(calls[0].headers['X-Pipeline-Token'], 't0k');
   assert.deepEqual(JSON.parse(calls[0].body), { action: 'cv', url: 'https://x.test/job/1', jobText: 'the advert' });
-  assert.deepEqual(deps.storage.data.tailoredCv, { name: tailored.name, base64: tailored.base64, company: 'Acme', title: 'Analyst' });
+  assert.deepEqual(deps.storage.data.tailoredCv, { name: tailored.name, base64: tailored.base64, company: 'Acme', title: 'Analyst', url: 'https://x.test/job/1' });
   assert.deepEqual(deps.storage.data.cv, MAIN);
   assert.equal(activeCv(deps.storage.data).name, tailored.name);
   assert.equal(last().busy, false);
@@ -218,6 +218,21 @@ test('a new Analyse that fails clears the previous card', async () => {
   assert.equal(last().role, null);
   assert.equal(last().showCustomise, false);
   assert.equal(last().busy, false);
+});
+
+test('Analyse on another job drops the tailored CV; its own job keeps or restores it', async () => {
+  const mine = { ...tailored, url: 'https://x.test/a' };
+  const analyse = async (data, url, ...replies) => {
+    const { deps, show } = setup({ cv: MAIN, ...data }, ...replies);
+    await analyseJob(deps, { connect: async () => ({ url, title: 'Tab' }), frames: async () => ['advert'] }, show);
+    return deps.storage.data;
+  };
+  const other = await analyse({ tailoredCv: mine }, 'https://x.test/b', new TypeError('fetch failed'));
+  assert.equal(other.tailoredCv, undefined);
+  assert.deepEqual(other.cv, MAIN);
+  assert.deepEqual((await analyse({ tailoredCv: mine }, mine.url, new TypeError('fetch failed'))).tailoredCv, mine);
+  const back = await analyse({}, mine.url, { id: 'a1' }, done({ cv: tailored }));
+  assert.equal(back.tailoredCv.url, mine.url);
 });
 
 test('Fill names the CV it uploaded', () => {

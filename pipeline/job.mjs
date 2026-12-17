@@ -203,6 +203,8 @@ export async function makeCv(config, deps, url, { jobText } = {}) {
     if (!isAdvert(jobText)) throw new Error('No CV: the saved job advert is missing. Run Analyse on the posting again.');
     writeAdvert(config, key, jobText);
   }
+  // The role file is shared between machines: it must not point outside reports/.
+  if (!/^reports\/[^/\\]+\.md$/.test(role.report)) throw new Error('No CV: the saved report path is not valid. Run Analyse on the posting again.');
   const reportPath = join(config.dataDir, role.report);
   if (!existsSync(reportPath)) throw new Error(`No CV: the report ${role.report} is missing from the data folder.`);
 
@@ -429,7 +431,8 @@ const THEIRS_WINS = /^(pipeline-state|reports|batch\/tracker-additions|jds|outpu
 
 // The data repo is shared between machines: pull before a job, commit and push after. Never forced.
 export async function dataRepo(config, deps) {
-  const git = (...args) => deps.sh('git', args, config.dataDir);
+  // Claude writes into this folder: a hook it planted must never run.
+  const git = (...args) => deps.sh('git', ['-c', 'core.hooksPath=/dev/null', ...args], config.dataDir);
   const must = async (...args) => {
     const { code, stdout } = await git(...args);
     if (code !== 0) throw new Error(`git ${args[0]} failed in the data folder: ${stdout.trim().slice(0, 300)}`);

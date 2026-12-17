@@ -65,9 +65,11 @@ function setup(t, { claude, num = '007', merge = 0, sentinel = true, git = {} } 
     async sh(cmd, args, cwd) {
       if (cmd === 'git') {
         assert.equal(cwd, dataDir);
-        calls.git.push(args.join(' '));
+        assert.deepEqual(args.slice(0, 2), ['-c', 'core.hooksPath=/dev/null'], 'data repo hooks are off');
+        const command = args.slice(2).join(' ');
+        calls.git.push(command);
         // Default: a repository with no remote and nothing to commit.
-        return { code: 0, stdout: '', ...git[args.join(' ')] };
+        return { code: 0, stdout: '', ...git[command] };
       }
       assert.equal(cmd, 'node'); assert.equal(cwd, careerOpsDir);
       calls.sh.push(args.join(' '));
@@ -197,7 +199,10 @@ test('Claude arguments', () => {
     '--permission-mode', 'acceptEdits', '--permission-prompts', 'none', '--allowedTools', 'WebSearch',
     '--append-system-prompt', system, '--add-dir', 'D:\\data',
     '--disallowedTools', 'Edit(//g/x y/career-ops/**)', 'Edit(//d/data/cv.md)', 'Edit(//d/data/article-digest.md)',
-    'Edit(//d/data/config/**)', 'Edit(//d/data/modes/**)', '--output-format', 'json']);
+    'Edit(//d/data/config/**)', 'Edit(//d/data/modes/**)',
+    // Git runs what these say, and the fact check reads voice-dna.
+    'Edit(//d/data/.git/**)', 'Edit(//d/data/**/.git/**)', 'Edit(//d/data/.gitignore)', 'Edit(//d/data/.gitattributes)',
+    'Edit(//d/data/voice-dna.md)', '--output-format', 'json']);
   const mac = claudeArgs({ careerOpsDir: '/Users/a/career-ops', dataDir: '/Users/a/data/' }, '');
   assert.ok(mac.includes('Edit(//Users/a/career-ops/**)'));
   assert.ok(mac.includes('Edit(//Users/a/data/modes/**)'));
@@ -447,7 +452,7 @@ test('a push rejected because the other machine pushed is pulled and pushed agai
   let pushes = 0;
   deps.sh = async (cmd, args, cwd) => {
     const result = await sh(cmd, args, cwd);
-    return args[0] === 'push' && ++pushes === 1 ? { code: 1, stdout: 'rejected' } : result;
+    return args[2] === 'push' && ++pushes === 1 ? { code: 1, stdout: 'rejected' } : result;
   };
   request(config, 'a1');
   assert.equal((await runJob(config, deps, 'a1')).state, 'done');
@@ -580,7 +585,7 @@ test('a rejected claim push backs off', async (t) => {
   let pulls = 0;
   s.deps.sh = async (cmd, args, cwd) => {
     // The second pull brings the other machine's claim.
-    if (args[0] === 'pull' && ++pulls === 2) s.putDay({});
+    if (args[2] === 'pull' && ++pulls === 2) s.putDay({});
     return sh(cmd, args, cwd);
   };
   assert.equal((await daily(s.config, s.deps)).send, false);
@@ -989,6 +994,14 @@ test('a missing Playwright browser is a setup fault, not a strike', (t) => error
 const template = '% custom\n\\pdfgentounicode=1\n\\begin{document}\n{{NAME}}\n';
 const pdf = '%PDF-1.5\n<< /Type /Pages >>\n<< /Type /Page >>\n';
 
+test('a git hook in the data folder does not run', async (t) => {
+  const { git, put, pc, sh } = clones(t);
+  writeFileSync(join(pc, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  put(pc, 'cv.md', 'changed\n');
+  await (await dataRepo({ dataDir: pc }, { sh })).push();
+  assert.equal(git(pc, 'status', '--porcelain').stdout, '');
+});
+
 // A scored role with its advert, report and template; fake builder and compiler.
 function cvSetup(t, { score = 3.9, built = template.replace('{{NAME}}', 'A'), compile, buildFails } = {}) {
   const payload = () => join(s.config.dataDir, 'output', `payload-${key}.json`);
@@ -1107,6 +1120,15 @@ test('setup faults name the fix', async (t) => {
   await assert.rejects(makeCv(unpatched.config, unpatched.deps, url), (e) => e.setup && e.message.includes('build-cv-latex.mjs'));
 });
 
+test('a report path that leaves reports/ is refused', async (t) => {
+  for (const bad of ['../x.md', 'reports/../../x.md', 'reports\\007.md', null]) {
+    const { config, deps, calls } = cvSetup(t);
+    writeRole(config, { ...readRole(config, url), report: bad });
+    await assert.rejects(makeCv(config, deps, url), /report path/);
+    assert.equal(calls.claude, 0);
+  }
+});
+
 test('pageCount counts pages in plain and compressed PDFs', () => {
   assert.equal(pageCount(Buffer.from(pdf)), 1);
   const packed = Buffer.concat([Buffer.from('%PDF-1.5\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\r\n'),
@@ -1130,7 +1152,7 @@ test('output files take the upstream copy in a rebase conflict', async (t) => {
   let pulls = 0;
   const { config, deps, calls } = setup(t, { git: { ...remote, 'diff --name-only --diff-filter=U -z': { stdout: 'output/cv-a.pdf\0' } } });
   const sh = deps.sh;
-  deps.sh = async (cmd, args, cwd) => (args[0] === 'pull' && !pulls++ ? { code: 1, stdout: 'CONFLICT' } : sh(cmd, args, cwd));
+  deps.sh = async (cmd, args, cwd) => (args[2] === 'pull' && !pulls++ ? { code: 1, stdout: 'CONFLICT' } : sh(cmd, args, cwd));
   await (await dataRepo(config, deps)).pull();
   assert.ok(calls.git.includes('checkout --ours -- output/cv-a.pdf'));
 });

@@ -115,7 +115,7 @@ async function watch(deps, job, show) {
     job = { ...job, role, last: { state, message, role, cv: cv && { name: cv.name, pages: cv.pages } } };
     // Another window may have stored this result already.
     if (!latest?.last) {
-      await storage.set({ job, ...(cv && { tailoredCv: { name: cv.name, base64: cv.base64, company: role.company, title: role.title } }) });
+      await storage.set({ job, ...(cv && { tailoredCv: { name: cv.name, base64: cv.base64, company: role.company, title: role.title, url: job.url } }) });
     }
     return report(status);
   }
@@ -145,6 +145,9 @@ export async function analyseJob(deps, page, show) {
   try {
     const { url, title } = await page.connect();
     label = title || url;
+    // A CV tailored for another job must not be uploaded to this one; this job's status brings its own back.
+    const { tailoredCv } = await deps.storage.get('tailoredCv');
+    if (tailoredCv && tailoredCv.url !== url) await useMainCv(deps.storage);
     const linkedIn = /(^|\.)linkedin\.com$/.test(new URL(url).hostname);
     const jobText = linkedIn ? linkedInAdvert(await page.main()) : (await page.frames()).join('\n\n').trim().slice(0, MAX_TEXT);
     start = { action: 'analyse', url, jobText, label };
