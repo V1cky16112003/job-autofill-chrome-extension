@@ -7,14 +7,16 @@ const MIN_ADVERT = 200; // the same minimum as pipeline/job.mjs
 const MAX_TEXT = 30000;
 const STATES = ['queued', 'running', 'done', 'failed'];
 
+// URL.canParse needs Chrome 120; the manifest allows 117.
+const parse = (url) => { try { return new URL(url); } catch { return null; } };
 // The same page or one under it: an /apply step counts, another job's query or hash does not.
 function covers(base, url) {
-  if (!URL.canParse(base) || !URL.canParse(url)) return false;
-  const a = new URL(base);
-  const b = new URL(url);
+  const a = parse(base);
+  const b = parse(url);
+  if (!a || !b) return false;
   const dir = a.pathname.replace(/\/$/, '');
   if (!dir) return a.href === b.href;
-  return a.origin === b.origin && (b.pathname === a.pathname || b.pathname.startsWith(`${dir}/`))
+  return a.origin === b.origin && (b.pathname === dir || b.pathname.startsWith(`${dir}/`))
     && [...a.searchParams].every(([key, value]) => b.searchParams.getAll(key).includes(value))
     && (!a.hash || a.hash === b.hash);
 }
@@ -163,7 +165,7 @@ export async function analyseJob(deps, page, show) {
     label = title || url;
     // A CV tailored for another job must not be uploaded to this one; this job's status brings its own back.
     const { tailoredCv } = await deps.storage.get('tailoredCv');
-    if (tailoredCv && tailoredCv.url !== url) await useMainCv(deps.storage);
+    if (tailoredCv && !activeCv({ tailoredCv }, url)) await useMainCv(deps.storage);
     const linkedIn = /(^|\.)linkedin\.com$/.test(new URL(url).hostname);
     const jobText = linkedIn ? linkedInAdvert(await page.main()) : (await page.frames()).join('\n\n').trim().slice(0, MAX_TEXT);
     start = { action: 'analyse', url, jobText, label };

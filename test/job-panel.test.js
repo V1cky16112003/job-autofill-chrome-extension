@@ -231,8 +231,17 @@ test('Analyse on another job drops the tailored CV; its own job keeps or restore
   assert.equal(other.tailoredCv, undefined);
   assert.deepEqual(other.cv, MAIN);
   assert.deepEqual((await analyse({ tailoredCv: mine }, mine.url, new TypeError('fetch failed'))).tailoredCv, mine);
+  assert.deepEqual((await analyse({ tailoredCv: mine }, `${mine.url}/apply`, new TypeError('fetch failed'))).tailoredCv, mine);
   const back = await analyse({}, mine.url, { id: 'a1' }, done({ cv: tailored }));
   assert.equal(back.tailoredCv.url, mine.url);
+});
+
+test('the tailored CV check works without URL.canParse (Chrome 117 to 119)', (t) => {
+  const { canParse } = URL;
+  URL.canParse = undefined;
+  t.after(() => { URL.canParse = canParse; });
+  assert.equal(activeCv({ cv: MAIN, tailoredCv: { ...tailored, url: 'https://x.test/1' } }, 'https://x.test/1').name, tailored.name);
+  assert.equal(activeCv({ cv: MAIN, tailoredCv: tailored }, 'https://x.test/1'), MAIN);
 });
 
 test('the tailored CV goes only to its own posting and pages under it, unless chosen', async () => {
@@ -240,6 +249,7 @@ test('the tailored CV goes only to its own posting and pages under it, unless ch
   const job = 'https://x.test/jobs/1';
   for (const tab of [job, `${job}/`, `${job}/apply`, `${job}?source=li`, `${job}#form`]) assert.ok(at(job, tab), tab);
   for (const tab of ['https://x.test/jobs/2', 'https://x.test/jobs/12', 'https://x.test/jobs', 'https://ats.test/jobs/1', '', undefined]) assert.equal(at(job, tab), false, tab);
+  assert.ok(at(`${job}/`, job));
   assert.equal(at('https://x.test/search?currentJobId=1', 'https://x.test/search?currentJobId=2'), false);
   assert.equal(at('https://x.test/', 'https://x.test/other'), false);
   assert.equal(at('https://x.test/#/job/1', 'https://x.test/#/job/2'), false);
