@@ -144,12 +144,15 @@ async function run(config, deps, lock) {
   const rows = new Map(history(config).map((r) => [r.url, r]));
   const failed = [];
   let stopped = '';
-  let attempted = false;
   for (const url of day.picked) {
     if (readRole(config, url)) continue;
-    if (attempted) await lock.yield();
-    if (readRole(config, url)) continue; // the click may have been this role
-    attempted = true;
+    if (await lock.yield()) {
+      // Clicks can take long enough to age the claim.
+      if (!await ours()) return SKIP;
+      beat();
+      await repo.push();
+      if (readRole(config, url)) continue; // the click may have been this role
+    }
     try {
       await score(config, deps, url);
     } catch (err) {

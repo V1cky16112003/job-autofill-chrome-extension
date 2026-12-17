@@ -222,7 +222,7 @@ function takeOver(path) {
   }
 }
 
-// One job at a time. fn(lock) may `await lock.yield()` to let a waiting click go first.
+// One job at a time. fn(lock) may `await lock.yield()` to let a waiting click go first (true if one did).
 export async function withLock(config, { priority } = {}, fn) {
   const path = join(config.spool, 'lock');
   const flag = priority && join(config.spool, `priority-${jobId(priority)}`);
@@ -264,11 +264,12 @@ export async function withLock(config, { priority } = {}, fn) {
     if (flag) remove(flag);
     return await fn({
       async yield() {
-        if (!waiting(config.spool).length) return;
+        if (!waiting(config.spool).length) return false;
         release();
         // Wait until the click holds the lock, or this process could win it straight back.
         while (waiting(config.spool).length) await sleep(200);
         await acquire();
+        return true;
       },
     });
   } finally {

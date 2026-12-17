@@ -649,22 +649,22 @@ test('one failed role is named in the email and the rest continue', async (t) =>
   assert.deepEqual(calls.scored, [jobUrl(3), jobUrl(1)]);
 });
 
-test('a failed scan or a missing browser sends an error email', async (t) => {
-  for (const [options, message] of [
-    [{ scanCode: 1 }, /portals\.yml is broken/],
-    [{ pages: { [jobUrl(1)]: { code: 1, stdout: '{"error":"playwright not installed","code":"no_playwright"}' } } }, /playwright/],
-  ]) {
-    const { config, deps, calls, day } = dailySetup(t, options);
-    const result = await daily(config, deps);
-    assert.equal(result.send, true);
-    assert.match(result.subject, /failed/);
-    assert.match(result.text, message);
-    assert.equal(day().emailed, false); // taken over again once the claim expires
-    assert.equal(calls.claude, 0);
-    assert.equal(readRole(config, jobUrl(1)), null);
-    assert.equal(existsSync(join(config.spool, 'lock')), false);
-  }
-});
+async function errorEmail(t, options, message) {
+  const { config, deps, calls, day } = dailySetup(t, options);
+  const result = await daily(config, deps);
+  assert.equal(result.send, true);
+  assert.match(result.subject, /failed/);
+  assert.match(result.text, message);
+  assert.equal(day().emailed, false); // taken over again once the claim expires
+  assert.equal(calls.claude, 0);
+  assert.equal(readRole(config, jobUrl(1)), null);
+  assert.equal(existsSync(join(config.spool, 'lock')), false);
+}
+
+test('a failed scan sends an error email', (t) => errorEmail(t, { scanCode: 1 }, /portals\.yml is broken/));
+
+test('a missing browser sends an error email and skips no role', (t) => errorEmail(t,
+  { pages: { [jobUrl(1)]: { code: 1, stdout: '{"error":"playwright not installed","code":"no_playwright"}' } } }, /playwright/));
 
 test('a click waiting on the lock runs between two roles, never during git or scan', async (t) => {
   const order = [];
@@ -672,7 +672,12 @@ test('a click waiting on the lock runs between two roles, never during git or sc
   const s = dailySetup(t, { rows: [historyRow(1), historyRow(2)], onClaude: async (link) => {
     order.push(link);
     if (link === jobUrl(2) && !click) {
-      click = withLock(s.config, { priority: 'c1' }, async () => { await sleep(50); order.push('click'); });
+      click = withLock(s.config, { priority: 'c1' }, async () => {
+        const before = s.calls.git.length;
+        await sleep(300);
+        assert.equal(s.calls.git.length, before); // the daily run is waiting
+        order.push('click');
+      });
     }
   } });
   const sh = s.deps.sh;
@@ -681,7 +686,18 @@ test('a click waiting on the lock runs between two roles, never during git or sc
     if (args[0] === 'scan.mjs') order.push('scan');
     return sh(cmd, args, cwd);
   };
+  let clock = NOW.getTime();
+  s.deps.now = () => new Date(clock += 60_000);
+  let beforeSecond;
+  const claude = s.deps.claude;
+  s.deps.claude = async (prompt) => {
+    if (order.includes('click')) beforeSecond = { heartbeat: s.day().heartbeat, pushed: s.calls.git.slice(-3) };
+    return claude(prompt);
+  };
   await daily(s.config, s.deps);
   await click;
   assert.deepEqual(order, ['scan', jobUrl(2), 'click', jobUrl(1)]);
+  // claim, after role one, then again after the click: the heartbeat is fresh.
+  assert.equal(beforeSecond.heartbeat, new Date(NOW.getTime() + 3 * 60_000).toISOString());
+  assert.ok(beforeSecond.pushed.includes('status --porcelain'));
 });
