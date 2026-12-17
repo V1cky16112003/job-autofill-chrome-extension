@@ -5,9 +5,11 @@ import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { roleKey, parseReport, readRole, writeRole } from '../pipeline/roles.mjs';
 import { claudeArgs, runClaude } from '../pipeline/claude.mjs';
-import { analyse, ClaudeUnavailable } from '../pipeline/job.mjs';
+import { analyse, ClaudeUnavailable, getStatus, runJob, withLock } from '../pipeline/job.mjs';
 
 // The real career-ops url-key.mjs; only ever imported, never written to.
 const careerOpsDir = process.env.CAREER_OPS_DIR || resolve(fileURLToPath(import.meta.url), '../../../career-ops');
@@ -42,12 +44,14 @@ top_strengths:
 `.replace(/\n/g, '\r\n');
 
 // Fake career-ops scripts and Claude. `claude` defaults to writing the reserved report.
-function setup(t, { claude, num = '007', merge = 0, sentinel = true } = {}) {
+function setup(t, { claude, num = '007', merge = 0, sentinel = true, git = {} } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'pipe-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   mkdirSync(join(dataDir, 'reports'));
+  const spool = mkdtempSync(join(tmpdir(), 'spool-'));
+  t.after(() => rmSync(spool, { recursive: true, force: true }));
   const put = (name, text) => writeFileSync(join(dataDir, 'reports', name), text);
-  const calls = { claude: 0, sh: [], prompt: '' };
+  const calls = { claude: 0, sh: [], git: [], prompt: '' };
   const deps = {
     now: () => new Date(),
     async claude(prompt) {
@@ -57,6 +61,12 @@ function setup(t, { claude, num = '007', merge = 0, sentinel = true } = {}) {
       return { code: 0, stdout: JSON.stringify({ type: 'result', result: 'Done.' }) };
     },
     async sh(cmd, args, cwd) {
+      if (cmd === 'git') {
+        assert.equal(cwd, dataDir);
+        calls.git.push(args.join(' '));
+        // Default: a repository with no remote and nothing to commit.
+        return { code: 0, stdout: '', ...git[args.join(' ')] };
+      }
       assert.equal(cmd, 'node'); assert.equal(cwd, careerOpsDir);
       calls.sh.push(args.join(' '));
       if (args.join(' ') === 'reserve-report-num.mjs') {
@@ -67,7 +77,7 @@ function setup(t, { claude, num = '007', merge = 0, sentinel = true } = {}) {
       return { code: args[0] === 'merge-tracker.mjs' ? merge : 0, stdout: '' };
     },
   };
-  return { config: { careerOpsDir, dataDir, claude: 'claude' }, deps, calls, put };
+  return { config: { careerOpsDir, dataDir, spool, claude: 'claude' }, deps, calls, put };
 }
 const released = 'reserve-report-num.mjs --release 007';
 
@@ -263,8 +273,150 @@ test('a failed run keeps career-ops batch files named by batch ID', async (t) =>
 });
 
 test('a failure after the merge keeps the report the tracker row points to', async (t) => {
-  const { config, deps } = setup(t);
-  writeFileSync(join(config.dataDir, 'pipeline-state'), 'not a folder'); // makes writeRole fail
+  const { config, deps } = setup(t, { claude: (put) => {
+    put('007-acme-2026-01-05.md', report());
+    // Makes writeRole fail. Created here: before analyse, readRole would fail first on macOS and Linux.
+    writeFileSync(join(config.dataDir, 'pipeline-state'), 'not a folder');
+    return { code: 0, stdout: '{"result":"Done."}' };
+  } });
   await assert.rejects(analyse(config, deps, { url, jobText }));
   assert.ok(existsSync(join(config.dataDir, 'reports', '007-acme-2026-01-05.md')));
+});
+
+const request = (config, id, body = {}) => writeFileSync(join(config.spool, `${id}.request.json`),
+  JSON.stringify({ action: 'analyse', url, jobText, ...body }));
+const statusFile = (config, id) => JSON.parse(readFileSync(join(config.spool, `${id}.status.json`), 'utf8'));
+const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid;
+
+test('a bad id is refused', async (t) => {
+  const { config, deps } = setup(t);
+  for (const bad of ['../x', 'A', '', 'a'.repeat(65), undefined]) {
+    await assert.rejects(runJob(config, deps, bad), /job id/);
+    assert.throws(() => getStatus(config, bad), /job id/);
+  }
+});
+
+test('status is queued, then running, then done with the role', async (t) => {
+  let during;
+  const { config, deps } = setup(t, { claude: (put) => {
+    during = getStatus(config, 'a1').state;
+    put('007-acme-2026-01-05.md', report());
+    return { code: 0, stdout: '{"result":"Done."}' };
+  } });
+  assert.equal(getStatus(config, 'a1').state, 'failed'); // no such job
+  request(config, 'a1');
+  assert.deepEqual(getStatus(config, 'a1'), { id: 'a1', state: 'queued', role: null, message: '', cv: null });
+  const done = await runJob(config, deps, 'a1');
+  assert.equal(during, 'running');
+  assert.deepEqual([done.state, done.role.score, done.cv], ['done', 3.9, null]);
+  assert.deepEqual(getStatus(config, 'a1'), done);
+  assert.equal(existsSync(join(config.spool, 'lock')), false);
+  assert.equal(existsSync(join(config.spool, 'priority-a1')), false);
+});
+
+test('a job whose process died reads as failed and frees the lock', async (t) => {
+  const { config } = setup(t);
+  const pid = deadPid();
+  writeFileSync(join(config.spool, 'a1.status.json'), JSON.stringify({ id: 'a1', state: 'running', role: null, message: '', cv: null, pid }));
+  writeFileSync(join(config.spool, 'lock'), String(pid));
+  assert.equal(getStatus(config, 'a1').state, 'failed');
+  assert.match(getStatus(config, 'a1').message, /stopped/);
+  await withLock(config, {}, async () => {});
+  assert.equal(existsSync(join(config.spool, 'lock')), false);
+});
+
+test('two jobs never run at once', async (t) => {
+  let running = 0;
+  let max = 0;
+  const { config, deps } = setup(t, { claude: async () => {
+    max = Math.max(max, ++running);
+    await sleep(300);
+    running--;
+    return { code: 0, stdout: '{"result":"needs_confirmation: x"}' };
+  } });
+  request(config, 'a1');
+  request(config, 'a2', { url: 'https://acme.example/jobs/43' });
+  const done = await Promise.all([runJob(config, deps, 'a1'), runJob(config, deps, 'a2')]);
+  assert.deepEqual(done.map((s) => s.state), ['done', 'done']);
+  assert.equal(max, 1);
+});
+
+test('yield lets a waiting click run, then takes the lock back; dead clicks are ignored', async (t) => {
+  const { config } = setup(t);
+  const order = [];
+  writeFileSync(join(config.spool, 'priority-dead'), String(deadPid()));
+  await withLock(config, {}, async (lock) => {
+    await lock.yield(); // only a dead click is waiting
+    assert.equal(existsSync(join(config.spool, 'priority-dead')), false);
+    const click = withLock(config, { priority: 'c1' }, async () => { await sleep(50); order.push('click'); });
+    await lock.yield();
+    order.push('daily');
+    assert.ok(existsSync(join(config.spool, 'lock')));
+    await click;
+  });
+  assert.deepEqual(order, ['click', 'daily']);
+});
+
+test('every failure ends in a failed status with a message, and frees the lock', async (t) => {
+  const { config, deps, calls } = setup(t, { claude: () => ({ code: 1, stdout: 'crashed' }) });
+  writeFileSync(join(config.spool, 'bad.request.json'), '{');
+  request(config, 'cv', { action: 'cv' });
+  request(config, 'odd', { action: 'delete' });
+  request(config, 'boom');
+  for (const [id, message] of [['bad', /request/], ['missing', /request/], ['cv', /CV/], ['odd', /action/], ['boom', /crashed/]]) {
+    await runJob(config, deps, id);
+    assert.equal(statusFile(config, id).state, 'failed', id);
+    assert.match(statusFile(config, id).message, message);
+  }
+  assert.equal(calls.claude, 1);
+  assert.equal(existsSync(join(config.spool, 'lock')), false);
+});
+
+test('a pasted advert re-analyses a skipped role; a scored one is reused', async (t) => {
+  const { config, deps, calls } = setup(t);
+  const skipped = { key: roleKey(url, urlKey), url, status: 'skipped', score: null };
+  writeRole(config, skipped);
+  request(config, 'short', { jobText: '' });
+  assert.equal((await runJob(config, deps, 'short')).role.status, 'skipped');
+  assert.equal((await analyse(config, deps, { url, jobText })).status, 'skipped'); // daily keeps skips
+  request(config, 'a1');
+  assert.equal((await runJob(config, deps, 'a1')).role.status, 'scored');
+  await runJob(config, deps, 'a1');
+  assert.equal(calls.claude, 1);
+});
+
+const remote = { remote: { stdout: 'origin\n' }, 'status --porcelain': { stdout: ' M x\n' } };
+
+test('the data repo is pulled before the job, then committed and pushed', async (t) => {
+  const { config, deps, calls } = setup(t, { git: remote });
+  request(config, 'a1');
+  assert.equal((await runJob(config, deps, 'a1')).state, 'done');
+  const [pull, push] = [calls.git.indexOf('pull --rebase'), calls.git.indexOf('push')];
+  assert.ok(pull >= 0 && push > pull);
+  assert.ok(calls.git.slice(pull, push).some((c) => c.startsWith('commit ')));
+  assert.ok(!calls.git.some((c) => /force|-f\b/.test(c)));
+});
+
+test('no remote and nothing to commit means no pull, commit or push', async (t) => {
+  const { config, deps, calls } = setup(t);
+  request(config, 'a1');
+  assert.equal((await runJob(config, deps, 'a1')).state, 'done');
+  assert.ok(!calls.git.some((c) => /^(pull|push|commit)/.test(c)));
+});
+
+test('a pull conflict fails the job before Claude, and the rebase is aborted', async (t) => {
+  const { config, deps, calls } = setup(t, { git: { ...remote, 'pull --rebase': { code: 1, stdout: 'CONFLICT in data' } } });
+  request(config, 'a1');
+  const status = await runJob(config, deps, 'a1');
+  assert.equal(status.state, 'failed');
+  assert.match(status.message, /CONFLICT in data/);
+  assert.ok(calls.git.includes('rebase --abort'));
+  assert.ok(!calls.git.includes('push'));
+  assert.equal(calls.claude, 0);
+});
+
+test('a hung Claude is killed and reported as a failure', async () => {
+  const r = await runClaude({ careerOpsDir, dataDir: tmpdir(), claude: process.execPath }, '1', 1);
+  assert.equal(r.code, 1);
+  assert.match(r.stdout, /timed out/);
 });
