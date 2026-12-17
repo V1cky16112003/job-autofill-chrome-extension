@@ -82,15 +82,19 @@ async function watch(deps, job, show) {
       continue;
     }
     misses = 0;
-    if (status.state === 'done') {
-      const { role, cv } = status;
-      // Applied once, so reopening the panel cannot undo "Use my main CV".
-      const apply = cv && !job.applied;
-      job = { ...job, role, applied: job.applied || !!cv };
-      await storage.set({ job, ...(apply && { tailoredCv: { name: cv.name, base64: cv.base64, company: role.company, title: role.title } }) });
+    if (status.state !== 'done' && status.state !== 'failed') {
+      report(status);
+      continue;
     }
-    report(status);
-    if (status.state === 'done' || status.state === 'failed') return;
+    const { state, message, cv } = status;
+    const role = status.role ?? job.role;
+    // Kept on the job, without the PDF, so reopening the panel neither polls again nor undoes "Use my main CV".
+    job = { ...job, role, last: { state, message, role, cv: cv && { name: cv.name, pages: cv.pages } } };
+    // Another window may have stored this result already.
+    if (!latest?.last) {
+      await storage.set({ job, ...(cv && { tailoredCv: { name: cv.name, base64: cv.base64, company: role.company, title: role.title } }) });
+    }
+    return report(status);
   }
 }
 
@@ -113,6 +117,7 @@ export async function submit(deps, start, show) {
 export async function resume(deps, show) {
   const { job } = await deps.storage.get('job');
   if (!job) return;
+  if (job.last) return show(view(job.last, job), job);
   show(view({ state: 'queued', message: 'Checking…' }, job), job);
   await watch(deps, job, show);
 }

@@ -66,7 +66,7 @@ test('Customise stores the CV with its company, and the main CV is untouched', a
 
 test('Use my main CV removes only tailoredCv', async () => {
   const data = { cv: MAIN, n8nToken: 't0k', profile: { email: 'a@b.test' }, tailoredCv: tailored, job: { id: 'c1', action: 'cv', url: 'https://x.test/1' } };
-  const { deps, show } = setup(data, done({ id: 'c1', cv: tailored }));
+  const { deps, calls, show, last } = setup(data, done({ id: 'c1', cv: tailored }));
   await resume(deps, show);
   await useMainCv(deps.storage);
   assert.deepEqual(Object.keys(deps.storage.data).sort(), ['cv', 'job', 'n8nToken', 'profile']);
@@ -74,6 +74,9 @@ test('Use my main CV removes only tailoredCv', async () => {
   // Reopening the panel shows the result again, without bringing the tailored CV back.
   await resume(deps, show);
   assert.equal(deps.storage.data.tailoredCv, undefined);
+  assert.equal(calls.length, 1, 'a finished job is not polled again');
+  assert.equal(last().line, 'Acme, Analyst: CV ready.');
+  assert.equal(last().busy, false);
 });
 
 test('a stored job resumes polling', async () => {
