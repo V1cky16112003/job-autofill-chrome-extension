@@ -204,7 +204,7 @@ export async function makeCv(config, deps, url, { jobText } = {}) {
     writeAdvert(config, key, jobText);
   }
   // The role file is shared between machines: it must not point outside reports/.
-  if (!/^reports\/[^/\\]+\.md$/.test(role.report)) throw new Error('No CV: the saved report path is not valid. Run Analyse on the posting again.');
+  if (!/^reports\/[^/\\]+\.md$/.test(role.report)) throw new Error(`No CV: the saved report path is not valid. Delete pipeline-state/roles/${key}.json in the data folder, then run Analyse again.`);
   const reportPath = join(config.dataDir, role.report);
   if (!existsSync(reportPath)) throw new Error(`No CV: the report ${role.report} is missing from the data folder.`);
 
