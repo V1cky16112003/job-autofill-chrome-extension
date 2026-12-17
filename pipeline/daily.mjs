@@ -2,12 +2,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { analyse, ClaudeUnavailable, dataRepo, replaceFile, withLock } from './job.mjs';
 import { keyFor, readRole, writeRole } from './roles.mjs';
 
 const CUT_OFF = 3.5;
 const LIMIT = 10;
 const CLAIM_MS = 60 * 60_000;
+const ATTEMPTS = 3;
 // Both machines append to these.
 const UNION = ['data/applications.md', 'data/scan-history.tsv', 'data/pipeline.md', 'data/pdf-index.tsv']
   .map((file) => `${file} merge=union`);
@@ -48,9 +50,11 @@ async function claim(config, deps, repo, machine) {
     if (saved && !saved.emailed && now - Date.parse(saved.heartbeat) < CLAIM_MS) return null;
     if (saved?.date === today && saved.emailed) return null;
     ensureFiles(config, today);
+    // An unsent day's roles come along, whatever its date; a new date is scanned again.
     const day = {
       date: today, machine, heartbeat: now.toISOString(),
-      picked: saved?.date === today ? saved.picked : [], emailed: false,
+      picked: saved && !saved.emailed ? saved.picked : [], emailed: false,
+      scanned: saved?.date === today ? saved.scanned : false,
     };
     writeDay(config, day);
     if (await repo.claim()) return day;
@@ -58,38 +62,50 @@ async function claim(config, deps, repo, machine) {
   throw new Error('Could not push today\'s claim to the data repo.');
 }
 
-// scan-history.tsv rows, keyed by the names in its header.
-function history(config) {
-  const lines = read(join(config.dataDir, 'data', 'scan-history.tsv')).split(/\r?\n/).filter(Boolean);
-  if (!lines.length) return [];
-  const header = lines.find((line) => line.startsWith('url\t'))?.split('\t') ?? [];
-  if (!['first_seen', 'status'].every((name) => header.includes(name))) throw new Error('scan-history.tsv has no usable header row.');
-  return lines.map((line) => {
-    const cells = line.split('\t');
-    return Object.fromEntries(header.map((name, i) => [name, cells[i] ?? '']));
-  });
+// career-ops owns the column layout; its parser also copes with old or missing headers.
+async function history(config) {
+  const parser = join(config.careerOpsDir, 'lib', 'scan-history-columns.mjs');
+  const { parsedScanHistory } = await import(pathToFileURL(parser).href);
+  return parsedScanHistory(read(join(config.dataDir, 'data', 'scan-history.tsv')));
 }
 
-// Newest first; among equal dates the later row is newer.
-function pick(config) {
+// Up to LIMIT roles not already carried. Newest first; among equal dates the later row is newer.
+async function pick(config, carried) {
   const since = read(join(config.dataDir, 'pipeline-state', 'since')).trim();
+  const taken = new Set(carried.map((url) => keyFor(config, url)));
   const picked = new Map();
-  const rows = history(config)
+  const rows = (await history(config))
     .filter((r) => r.status === 'added' && r.first_seen >= since && /^https?:\/\/\S+$/i.test(r.url) && URL.canParse(r.url))
     .reverse()
     .sort((a, b) => b.first_seen.localeCompare(a.first_seen));
   for (const { url } of rows) {
     if (picked.size === LIMIT) break;
     const key = keyFor(config, url);
-    if (!picked.has(key) && !readRole(config, url)) picked.set(key, url);
+    if (!taken.has(key) && !picked.has(key) && !readRole(config, url)) picked.set(key, url);
   }
   return [...picked.values()];
+}
+
+const skip = (config, url, reason) => writeRole(config, {
+  key: keyFor(config, url), url, status: 'skipped', company: '', title: '', score: null, verdict: '', gaps: [],
+  report: null, reason, cv: null,
+});
+
+// Failures are counted per role, so one bad advert cannot take a slot for ever.
+function countFailure(config, url, message) {
+  const dir = join(config.dataDir, 'pipeline-state', 'attempts');
+  const path = join(dir, keyFor(config, url));
+  const count = Number(read(path)) + 1;
+  mkdirSync(dir, { recursive: true });
+  replaceFile(path, String(count));
+  if (count >= ATTEMPTS) skip(config, url, `Failed ${count} times: ${message}`);
 }
 
 async function score(config, deps, url) {
   const { code, stdout } = await deps.sh('node', ['browser-extract.mjs', url], config.careerOpsDir);
   let page;
-  try { page = JSON.parse(stdout.match(/^\{.*\}\s*$/m)[0]); } catch { /* crashed without its JSON */ }
+  // Split on newlines only: an advert may contain U+2028, which a multiline regex treats as one.
+  try { page = JSON.parse(stdout.split(/\r?\n/).findLast((line) => line.startsWith('{'))); } catch { /* crashed without its JSON */ }
   // A setup fault would otherwise mark every role skipped for good.
   if (page?.code === 'no_playwright') throw Object.assign(new Error(page.error), { fatal: true });
   if (!page) throw new Error(`browser-extract failed: ${stdout.trim().slice(-300)}`);
@@ -97,10 +113,7 @@ async function score(config, deps, url) {
     await analyse(config, deps, { url, jobText: page.text });
     return;
   }
-  writeRole(config, {
-    key: keyFor(config, url), url, status: 'skipped', company: '', title: '', score: null, verdict: '', gaps: [],
-    report: null, reason: page.error || 'The advert could not be read.', cv: null,
-  });
+  skip(config, url, page.error || 'The advert could not be read.');
 }
 
 function email(config, day, failed, stopped) {
@@ -122,14 +135,6 @@ async function run(config, deps, lock) {
   const day = await claim(config, deps, repo, machine);
   if (!day) return SKIP;
 
-  if (!day.picked.length) {
-    const scan = await deps.sh('node', ['scan.mjs'], config.careerOpsDir);
-    if (scan.code !== 0) throw new Error(`The scan failed: ${scan.stdout.trim().slice(-500)}`);
-    day.picked = pick(config);
-    writeDay(config, day);
-    await repo.push();
-  }
-
   // False if the other machine took over, e.g. while this one slept.
   const ours = async () => {
     await repo.pull();
@@ -141,7 +146,21 @@ async function run(config, deps, lock) {
     writeDay(config, day);
   };
 
-  const rows = new Map(history(config).map((r) => [r.url, r]));
+  if (!day.scanned || !day.picked.length) {
+    const scan = await deps.sh('node', ['scan.mjs'], config.careerOpsDir);
+    if (scan.code !== 0) throw new Error(`The scan failed: ${scan.stdout.trim().slice(-500)}`);
+    // The machine may have slept through the scan.
+    if (!await ours()) {
+      await repo.push();
+      return SKIP;
+    }
+    day.picked = [...day.picked, ...await pick(config, day.picked)];
+    day.scanned = true;
+    beat();
+    await repo.push();
+  }
+
+  const rows = new Map((await history(config)).map((r) => [r.url, r]));
   const failed = [];
   let stopped = '';
   for (const url of day.picked) {
@@ -163,6 +182,7 @@ async function run(config, deps, lock) {
       }
       const row = rows.get(url);
       failed.push(`${row ? `${row.company} — ${row.title}` : 'Role'}: ${err.message}\n${url}`);
+      countFailure(config, url, err.message);
     }
     if (!await ours()) {
       await repo.push();
@@ -185,10 +205,26 @@ async function run(config, deps, lock) {
   return result;
 }
 
+// One error email per local day, and none once the day's results are sent. The hourly trigger would repeat it.
+function errorEmail(config, deps, err) {
+  const today = localDate(deps.now());
+  const marker = join(config.spool, 'error-email');
+  try {
+    const day = readDay(config);
+    if (day?.date === today && day.emailed) return SKIP;
+  } catch { /* unreadable: report the error */ }
+  try {
+    if (read(marker) === today) return SKIP;
+    mkdirSync(config.spool, { recursive: true });
+    writeFileSync(marker, today);
+  } catch { /* cannot remember it; better twice than never */ }
+  return { send: true, subject: 'Job search failed', text: `The daily run failed: ${err.message || err}` };
+}
+
 export async function daily(config, deps) {
   try {
     return await withLock(config, {}, (lock) => run(config, deps, lock));
   } catch (err) {
-    return { send: true, subject: 'Job search failed', text: `The daily run failed: ${err.message || err}` };
+    return errorEmail(config, deps, err);
   }
 }

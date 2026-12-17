@@ -9,7 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { roleKey, parseReport, readRole, writeRole } from '../pipeline/roles.mjs';
 import { claudeArgs, runClaude } from '../pipeline/claude.mjs';
-import { analyse, ClaudeUnavailable, getStatus, runJob, withLock } from '../pipeline/job.mjs';
+import { analyse, ClaudeUnavailable, dataRepo, getStatus, runJob, withLock } from '../pipeline/job.mjs';
 import { daily } from '../pipeline/daily.mjs';
 
 // The real career-ops url-key.mjs; only ever imported, never written to.
@@ -445,7 +445,7 @@ test('a push rejected because the other machine pushed is pulled and pushed agai
   assert.equal(calls.git.filter((c) => c === 'pull --rebase').length, 2);
 });
 
-test('waiters that find the same stale lock never run together', async (t) => {
+test('waiters that find the same stale lock never run together', { timeout: 90_000 }, async (t) => {
   const module = pathToFileURL(resolve(fileURLToPath(import.meta.url), '../../pipeline/job.mjs')).href;
   const worker = `
     import { rmSync, writeFileSync } from 'node:fs';
@@ -458,12 +458,14 @@ test('waiters that find the same stale lock never run together', async (t) => {
       rmSync(spool + '/in');
     });`;
   const { config } = setup(t);
-  const pid = deadPid();
+  // Above every system's pid range: a spawned-and-exited pid can be reused by one of the workers.
+  const pid = 2147483647;
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
   for (let trial = 0; trial < 15; trial++) {
     writeFileSync(join(config.spool, 'lock'), String(pid));
     const at = String(Date.now() + 250);
     const codes = await Promise.all([1, 2, 3, 4].map(() => new Promise((done) => {
-      spawn(process.execPath, ['--input-type=module', '-e', worker, config.spool, at], { stdio: 'inherit' }).on('close', done);
+      spawn(process.execPath, ['--input-type=module', '-e', worker, config.spool, at], { stdio: 'inherit', timeout: 20_000, signal: t.signal }).on('close', done);
     })));
     assert.deepEqual(codes, [0, 0, 0, 0], `trial ${trial}`);
   }
@@ -580,7 +582,7 @@ test('a claim 61 minutes old is taken over, 59 is not', async (t) => {
   for (const [age, send] of [[59, false], [61, true]]) {
     const { config, deps, calls, day, putDay } = dailySetup(t, { rows: [1, 2, 3].map((n) => historyRow(n)) });
     writeRole(config, { key: roleKey(jobUrl(1), urlKey), url: jobUrl(1), status: 'scored', company: 'Done Co', title: 'Analyst', score: 4.2, verdict: 'Apply.', gaps: [] });
-    putDay({ heartbeat: minutesAgo(age), picked });
+    putDay({ heartbeat: minutesAgo(age), picked, scanned: true });
     const result = await daily(config, deps);
     assert.equal(result.send, send, `${age}`);
     assert.deepEqual(calls.scored, send ? [jobUrl(2)] : []);
@@ -595,6 +597,16 @@ test('a run stops if the other machine took over while it was scoring', async (t
   assert.equal((await daily(s.config, s.deps)).send, false);
   assert.equal(s.calls.claude, 1);
   assert.equal(s.day().machine, 'mac');
+});
+
+test('rows from before install, not added, or already recorded are not picked', async (t) => {
+  const { config, deps, calls, day } = dailySetup(t, { rows: [
+    historyRow('old', { seen: '2026-02-28' }), historyRow('skipped', { status: 'skipped_title' }), historyRow('known'), historyRow('new'),
+  ] });
+  writeRole(config, { key: roleKey(jobUrl('known'), urlKey), url: jobUrl('known'), status: 'skipped', score: null });
+  await daily(config, deps);
+  assert.deepEqual(day().picked, [jobUrl('new')]);
+  assert.deepEqual(calls.scored, [jobUrl('new')]);
 });
 
 test('scores at most 10, newest first, ignoring rows from before install', async (t) => {
@@ -697,7 +709,177 @@ test('a click waiting on the lock runs between two roles, never during git or sc
   await daily(s.config, s.deps);
   await click;
   assert.deepEqual(order, ['scan', jobUrl(2), 'click', jobUrl(1)]);
-  // claim, after role one, then again after the click: the heartbeat is fresh.
-  assert.equal(beforeSecond.heartbeat, new Date(NOW.getTime() + 3 * 60_000).toISOString());
+  // claim, scan, after role one, then again after the click: the heartbeat is fresh.
+  assert.equal(beforeSecond.heartbeat, new Date(NOW.getTime() + 4 * 60_000).toISOString());
   assert.ok(beforeSecond.pushed.includes('status --porcelain'));
+});
+
+test('an advert with U+2028 in it is read', async (t) => {
+  const text = `${jobText}\u2028More.\u2029Even more.`;
+  const { config, deps, calls } = dailySetup(t, { pages: { [jobUrl(1)]: { code: 0, stdout: `(node) warning\n${JSON.stringify({ url: jobUrl(1), text })}\n` } } });
+  const result = await daily(config, deps);
+  assert.doesNotMatch(result.text, /Could not score/);
+  assert.equal(calls.claude, 1);
+});
+
+test('an unsent day is carried into the next, which still scans', async (t) => {
+  const { config, deps, calls, day, putDay } = dailySetup(t, { rows: [historyRow(2), historyRow(3)] });
+  writeRole(config, { key: roleKey(jobUrl(1), urlKey), url: jobUrl(1), status: 'scored', company: 'Done Co', title: 'Analyst', score: 4.2, verdict: 'Apply.', gaps: [] });
+  putDay({ date: '2026-03-09', heartbeat: minutesAgo(600), picked: [jobUrl(1), jobUrl(2)] });
+  const result = await daily(config, deps);
+  assert.match(result.text, /Done Co — Analyst/);
+  assert.deepEqual(day().picked, [jobUrl(1), jobUrl(2), jobUrl(3)]);
+  assert.deepEqual(calls.scored, [jobUrl(2), jobUrl(3)]);
+});
+
+test('carried roles do not count towards the new picks', async (t) => {
+  const rows = Array.from({ length: 13 }, (_, i) => historyRow(i));
+  const { config, deps, day, putDay } = dailySetup(t, { rows });
+  putDay({ date: '2026-03-09', heartbeat: minutesAgo(600), picked: [jobUrl(0), jobUrl(1)] });
+  await daily(config, deps);
+  assert.equal(day().picked.length, 12);
+});
+
+test('a role that fails three times is skipped', async (t) => {
+  const { config, deps, calls } = dailySetup(t, { onClaude: () => ({ code: 1, stdout: 'crashed' }) });
+  for (let n = 0; n < 4; n++) {
+    deps.now = () => new Date(NOW.getTime() + n * 24 * 60 * 60_000);
+    await daily(config, deps);
+  }
+  assert.equal(calls.claude, 3);
+  const role = readRole(config, jobUrl(1));
+  assert.equal(role.status, 'skipped');
+  assert.match(role.reason, /3 .*crashed/);
+});
+
+test('one error email per day', async (t) => {
+  const { config, deps } = dailySetup(t, { scanCode: 1 });
+  let time = NOW.getTime();
+  deps.now = () => new Date(time);
+  assert.equal((await daily(config, deps)).send, true);
+  time += 61 * 60_000;
+  assert.deepEqual(await daily(config, deps), { send: false, subject: '', text: '' });
+  time += 24 * 60 * 60_000;
+  assert.equal((await daily(config, deps)).send, true);
+});
+
+test('no error email when today is already sent', async (t) => {
+  const { config, deps, putDay } = dailySetup(t, { git: { ...remote, 'pull --rebase': { code: 1, stdout: 'offline' } } });
+  putDay({ emailed: true });
+  assert.deepEqual(await daily(config, deps), { send: false, subject: '', text: '' });
+});
+
+test('a headerless scan history is read with career-ops\' parser', async (t) => {
+  const { config, deps, calls } = dailySetup(t);
+  const sh = deps.sh;
+  deps.sh = async (cmd, args, cwd) => {
+    const result = await sh(cmd, args, cwd);
+    if (args[0] === 'scan.mjs') writeFileSync(join(config.dataDir, 'data', 'scan-history.tsv'), `${historyRow(1)}\n`);
+    return result;
+  };
+  await daily(config, deps);
+  assert.deepEqual(calls.scored, [jobUrl(1)]);
+});
+
+test('a missing claude binary counts as Claude unavailable', async (t) => {
+  const { config, deps } = setup(t, { claude: () => { throw Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT', syscall: 'spawn claude' }); } });
+  await assert.rejects(analyse(config, deps, { url, jobText }), ClaudeUnavailable);
+});
+
+// Real git: a bare remote and two clones. The fake cannot show a conflict.
+function clones(t) {
+  const root = mkdtempSync(join(tmpdir(), 'git-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10 }));
+  const git = (cwd, ...args) => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    return { code: r.status, stdout: r.status ? `${r.stdout}${r.stderr}` : r.stdout };
+  };
+  const put = (dir, name, text) => {
+    mkdirSync(join(dir, name, '..'), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  };
+  const push = (dir, files) => {
+    for (const [name, text] of Object.entries(files)) put(dir, name, text);
+    for (const args of [['add', '-A'], ['commit', '-m', 'x'], ['push', '-u', 'origin', 'main']]) { const r = git(dir, ...args); assert.equal(r.code, 0, `${args[0]} ${r.stdout}`); }
+  };
+  git(root, 'init', '--bare', '-b', 'main', 'remote.git');
+  const clone = (name) => {
+    // Set at clone time: changing autocrlf afterwards makes every checked-out file look modified.
+    git(root, 'clone', '-c', 'core.autocrlf=false', 'remote.git', name);
+    const dir = join(root, name);
+    for (const [key, value] of [['user.email', 'a@b.c'], ['user.name', 't']]) git(dir, 'config', key, value);
+    return dir;
+  };
+  const pc = clone('pc');
+  push(pc, { 'cv.md': 'cv\n', 'pipeline-state/day.json': 'seed\n' });
+  const mac = clone('mac');
+  const sh = async (cmd, args, cwd) => git(cwd, ...args);
+  return { root, git, put, push, pc, mac, sh };
+}
+
+test('unpushed state and role commits do not wedge the data repo', async (t) => {
+  const { git, put, push, pc, mac, sh } = clones(t);
+  const role = 'pipeline-state/roles/x.json';
+  const commit = (files) => {
+    for (const [name, text] of Object.entries(files)) put(pc, name, text);
+    git(pc, 'add', '-A');
+    git(pc, 'commit', '-m', 'unpushed');
+  };
+  // One commit becomes empty once upstream wins; the next still has its own work.
+  commit({ 'pipeline-state/day.json': 'pc 1\n' });
+  commit({ 'pipeline-state/day.json': 'pc 2\n', [role]: 'pc\n', 'reports/1-a.md': 'pc\n', 'jds/x.md': 'pc\n', 'pipeline-state/roles/y.json': 'only pc\n' });
+  push(mac, { 'pipeline-state/day.json': 'mac\n', [role]: 'mac\n', 'reports/1-a.md': 'mac\n', 'jds/x.md': 'mac\n' });
+
+  const repo = await dataRepo({ dataDir: pc }, { sh });
+  await repo.pull();
+  for (const name of ['pipeline-state/day.json', role, 'reports/1-a.md', 'jds/x.md']) assert.equal(readFileSync(join(pc, name), 'utf8'), 'mac\n', name);
+  assert.equal(readFileSync(join(pc, 'pipeline-state/roles/y.json'), 'utf8'), 'only pc\n');
+  await repo.push();
+  assert.equal(git(pc, 'status', '-sb').stdout.trim(), '## main...origin/main');
+});
+
+test('a conflict in any other file still stops, and is left as it was', async (t) => {
+  const { git, put, push, pc, mac, sh } = clones(t);
+  put(pc, 'cv.md', 'pc\n');
+  put(pc, 'pipeline-state/day.json', 'pc\n');
+  push(mac, { 'cv.md': 'mac\n', 'pipeline-state/day.json': 'mac\n' });
+  const repo = await dataRepo({ dataDir: pc }, { sh });
+  await assert.rejects(repo.pull(), /git pull failed/);
+  assert.equal(readFileSync(join(pc, 'cv.md'), 'utf8'), 'pc\n');
+  assert.equal(git(pc, 'status', '-sb').stdout.trim(), '## main...origin/main [ahead 1, behind 1]');
+});
+
+test('the claim is checked again after the scan, before the day is written', async (t) => {
+  const s = dailySetup(t);
+  const sh = s.deps.sh;
+  s.deps.sh = async (cmd, args, cwd) => {
+    const result = await sh(cmd, args, cwd);
+    if (args[0] === 'scan.mjs') s.putDay({});
+    return result;
+  };
+  assert.equal((await daily(s.config, s.deps)).send, false);
+  assert.equal(s.day().machine, 'mac');
+  assert.equal(s.calls.claude, 0);
+});
+
+test('a claim lost during the scan is not written over', async (t) => {
+  const { root, git, put, push, pc, mac, sh } = clones(t);
+  const claimed = JSON.stringify({ date: TODAY, machine: 'mac', heartbeat: NOW.toISOString(), picked: [], emailed: false });
+  const config = { machine: 'pc', dataDir: pc, spool: join(root, 'spool'), careerOpsDir };
+  rmSync(join(pc, 'pipeline-state', 'day.json'));
+  git(pc, 'commit', '-am', 'no day yet');
+  git(pc, 'push');
+  git(mac, 'pull');
+  const deps = { now: () => NOW, sh: async (cmd, args, cwd) => {
+    if (cmd === 'git') return sh(cmd, args, cwd);
+    assert.equal(args[0], 'scan.mjs');
+    git(mac, 'pull');
+    push(mac, { 'pipeline-state/day.json': claimed });
+    // A new role, so that day.json would be rewritten.
+    put(pc, 'data/scan-history.tsv', `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\n${historyRow(1)}\n`);
+    return { code: 0, stdout: '' };
+  } };
+  assert.deepEqual(await daily(config, deps), { send: false, subject: '', text: '' });
+  assert.equal(readFileSync(join(pc, 'pipeline-state', 'day.json'), 'utf8'), claimed);
+  assert.equal(git(pc, 'status', '-sb').stdout.trim(), '## main...origin/main');
 });
