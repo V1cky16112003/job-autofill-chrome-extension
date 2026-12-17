@@ -252,3 +252,19 @@ test('a failing release does not replace the original error', async (t) => {
   };
   await assert.rejects(analyse(config, deps, { url, jobText }), ClaudeUnavailable);
 });
+
+test('a failed run keeps career-ops batch files named by batch ID', async (t) => {
+  const { config, deps } = setup(t, { num: '012', claude: () => ({ code: 1, stdout: 'crashed' }) });
+  const tsv = join(config.dataDir, 'batch', 'tracker-additions', '12.tsv');
+  mkdirSync(join(tsv, '..'), { recursive: true });
+  writeFileSync(tsv, 'row');
+  await assert.rejects(analyse(config, deps, { url, jobText }));
+  assert.ok(existsSync(tsv));
+});
+
+test('a failure after the merge keeps the report the tracker row points to', async (t) => {
+  const { config, deps } = setup(t);
+  writeFileSync(join(config.dataDir, 'pipeline-state'), 'not a folder'); // makes writeRole fail
+  await assert.rejects(analyse(config, deps, { url, jobText }));
+  assert.ok(existsSync(join(config.dataDir, 'reports', '007-acme-2026-01-05.md')));
+});

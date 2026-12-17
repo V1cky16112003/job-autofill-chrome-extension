@@ -46,7 +46,7 @@ function discard(config, num) {
   for (const [dir, ext] of [['reports', '.md'], ['batch/tracker-additions', '.tsv']]) {
     try {
       for (const name of readdirSync(join(config.dataDir, dir))) {
-        if (parseInt(name, 10) === Number(num) && name.endsWith(ext) && !name.endsWith('-RESERVED.md')) rmSync(join(config.dataDir, dir, name));
+        if (/^\d+-/.test(name) && parseInt(name, 10) === Number(num) && name.endsWith(ext) && !name.endsWith('-RESERVED.md')) rmSync(join(config.dataDir, dir, name));
       }
     } catch { /* nothing there; keep the original error */ }
   }
@@ -81,9 +81,11 @@ export async function analyse(config, deps, { url, jobText }) {
   const num = reserved.stdout.trim();
   if (reserved.code !== 0 || !/^\d+$/.test(num)) throw new Error('Could not reserve a report number.');
 
+  let merged = false;
   const merge = async () => {
-    const merged = await script('merge-tracker.mjs');
-    if (merged.code !== 0) throw new Error(`merge-tracker failed: ${merged.stdout.trim().slice(0, 300)}`);
+    const result = await script('merge-tracker.mjs');
+    if (result.code !== 0) throw new Error(`merge-tracker failed: ${result.stdout.trim().slice(0, 300)}`);
+    merged = true;
   };
 
   const evaluate = async () => {
@@ -122,7 +124,8 @@ export async function analyse(config, deps, { url, jobText }) {
       return await evaluate();
     } catch (err) {
       // This run's report and tracker row must not be reused as a finished score.
-      discard(config, num);
+      // Once merged, a tracker row points at the report.
+      if (!merged) discard(config, num);
       throw err;
     }
   } finally {
