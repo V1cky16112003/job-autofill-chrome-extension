@@ -972,11 +972,16 @@ test('a CV from any other template is refused', async (t) => {
   assert.equal(readRole(config, url).cv, null);
 });
 
-test('an existing CV is reused, and rebuilt if the file is gone', async (t) => {
+test('an existing CV is reused', async (t) => {
   const { config, deps, calls } = cvSetup(t);
   const role = await makeCv(config, deps, url);
   assert.deepEqual(await makeCv(config, deps, url), role);
   assert.equal(calls.claude, 1);
+});
+
+test('a CV whose PDF is missing is rebuilt', async (t) => {
+  const { config, deps, calls } = cvSetup(t);
+  const role = await makeCv(config, deps, url);
   rmSync(join(config.dataDir, role.cv.path));
   assert.deepEqual(await makeCv(config, deps, url), role);
   assert.equal(calls.claude, 2);
