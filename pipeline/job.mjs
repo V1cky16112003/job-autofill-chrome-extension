@@ -195,6 +195,9 @@ export async function makeCv(config, deps, url, { jobText } = {}) {
   if (!existsSync(templatePath)) {
     throw setupError(`CV template missing. Copy career-ops templates/cv-template.custom.tex to ${templatePath}.`);
   }
+  // Without it the compiler skips the fact check without saying so.
+  const cvPath = join(config.dataDir, 'cv.md');
+  if (!existsSync(cvPath)) throw setupError(`Your CV is missing, so nothing could be fact-checked. Add ${cvPath}.`);
   const jdPath = jdFile(config, key);
   if (!existsSync(jdPath)) {
     if (!isAdvert(jobText)) throw new Error('No CV: the saved job advert is missing. Run Analyse on the posting again.');

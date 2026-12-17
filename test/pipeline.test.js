@@ -188,10 +188,19 @@ test('any other failure is a plain Error and releases the number', async (t) => 
 
 test('Claude arguments', () => {
   const args = claudeArgs({ careerOpsDir: 'G:\\x y\\career-ops', dataDir: 'D:\\data' }, 'PROMPT');
+  const system = args[args.indexOf('--append-system-prompt') + 1];
+  assert.match(system, /DATA_ROOT is D:\\data\b/);
+  assert.match(system, /PROJECT_ROOT is G:\\x y\\career-ops\b/);
+  for (const file of ['cv.md', 'article-digest.md', 'config/profile.yml', 'portals.yml', 'modes/_profile.md', 'modes/_custom.md']) assert.ok(system.includes(file), file);
+  assert.match(system, /never from the career-ops copies/);
   assert.deepEqual(args, ['-p', 'PROMPT', '--restricted', '--strict-mcp-config', '--tools', 'Read,Glob,Grep,Write,Edit,WebSearch',
-    '--permission-mode', 'acceptEdits', '--permission-prompts', 'none', '--allowedTools', 'WebSearch', '--add-dir', 'D:\\data',
-    '--disallowedTools', 'Edit(//g/x y/career-ops/**)', '--output-format', 'json']);
-  assert.ok(claudeArgs({ careerOpsDir: '/Users/a/career-ops' }, '').includes('Edit(//Users/a/career-ops/**)'));
+    '--permission-mode', 'acceptEdits', '--permission-prompts', 'none', '--allowedTools', 'WebSearch',
+    '--append-system-prompt', system, '--add-dir', 'D:\\data',
+    '--disallowedTools', 'Edit(//g/x y/career-ops/**)', 'Edit(//d/data/cv.md)', 'Edit(//d/data/article-digest.md)',
+    'Edit(//d/data/config/**)', 'Edit(//d/data/modes/**)', '--output-format', 'json']);
+  const mac = claudeArgs({ careerOpsDir: '/Users/a/career-ops', dataDir: '/Users/a/data/' }, '');
+  assert.ok(mac.includes('Edit(//Users/a/career-ops/**)'));
+  assert.ok(mac.includes('Edit(//Users/a/data/modes/**)'));
 });
 
 test('runClaude reports a failing process with its error text', async () => {
@@ -924,6 +933,7 @@ function cvSetup(t, { score = 3.9, built = template.replace('{{NAME}}', 'A'), co
   for (const dir of ['data/templates', 'jds', 'output']) mkdirSync(join(config.dataDir, dir), { recursive: true });
   writeFileSync(join(config.dataDir, 'data', 'templates', 'cv-template.custom.tex'), template);
   writeFileSync(join(config.dataDir, 'jds', `${key}.md`), jobText);
+  writeFileSync(join(config.dataDir, 'cv.md'), '# CV');
   put('007-acme-2026-01-05.md', report());
   writeRole(config, { key, url, status: 'scored', company: 'AC/ME: "x"', title: 'Data <Sci>?|*\\', score,
     report: 'reports/007-acme-2026-01-05.md', cv: null });
@@ -1010,7 +1020,7 @@ test('a blocked fact check fails with the unverified claims', async (t) => {
   const reason = 'Fact check failed for cv.tex: metric-like claims absent from sources: 97%.';
   const stdout = `${JSON.stringify({ compiled: false, factCheck: { verdict: 'block', reason } }, null, 2)}\n${reason} {x}\n`;
   const { config, deps } = cvSetup(t, { compile: { code: 1, stdout } });
-  await assert.rejects(makeCv(config, deps, url), (e) => e.message.includes('97%') && !e.setup);
+  await assert.rejects(makeCv(config, deps, url), (e) => /fact check blocked/.test(e.message) && e.message.includes('97%') && !e.setup);
   assert.equal(readRole(config, url).cv, null);
 });
 
@@ -1019,6 +1029,11 @@ test('setup faults name the fix', async (t) => {
   rmSync(join(noTemplate.config.dataDir, 'data', 'templates', 'cv-template.custom.tex'));
   await assert.rejects(makeCv(noTemplate.config, noTemplate.deps, url), (e) => e.setup && /Copy .*cv-template\.custom\.tex/.test(e.message));
   assert.equal(noTemplate.calls.claude, 0);
+
+  const noCv = cvSetup(t);
+  rmSync(join(noCv.config.dataDir, 'cv.md'));
+  await assert.rejects(makeCv(noCv.config, noCv.deps, url), (e) => e.setup && e.message.includes(join(noCv.config.dataDir, 'cv.md')));
+  assert.equal(noCv.calls.claude, 0);
 
   const engine = cvSetup(t, { compile: { code: 1, stdout: JSON.stringify({ compiled: false, installHint: 'node install-latex-engine.mjs' }, null, 2) } });
   await assert.rejects(makeCv(engine.config, engine.deps, url), (e) => e.setup && e.message.includes('node install-latex-engine.mjs'));
