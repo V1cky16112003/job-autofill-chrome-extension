@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
@@ -31,7 +31,7 @@ const report = (link = url, score = '3.9/5') => `# Evaluation: ACME — Data Sci
 \`\`\`yaml
 company: "ACME"
 role: "Data Scientist (Junior)"
-score: 3.9
+score: ${score.replace('/5', '')}
 hard_stops: []
 soft_gaps:
   - "No forecasting work"
@@ -42,7 +42,7 @@ top_strengths:
 `.replace(/\n/g, '\r\n');
 
 // Fake career-ops scripts and Claude. `claude` defaults to writing the reserved report.
-function setup(t, { claude, num = '007', merge = 0 } = {}) {
+function setup(t, { claude, num = '007', merge = 0, sentinel = true } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'pipe-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   mkdirSync(join(dataDir, 'reports'));
@@ -59,7 +59,11 @@ function setup(t, { claude, num = '007', merge = 0 } = {}) {
     async sh(cmd, args, cwd) {
       assert.equal(cmd, 'node'); assert.equal(cwd, careerOpsDir);
       calls.sh.push(args.join(' '));
-      if (args.join(' ') === 'reserve-report-num.mjs') return { code: 0, stdout: `${num}\n` };
+      if (args.join(' ') === 'reserve-report-num.mjs') {
+        if (sentinel) put(`${num}-RESERVED.md`, '{}');
+        return { code: 0, stdout: `${num}\n` };
+      }
+      if (args[1] === '--release') rmSync(join(dataDir, 'reports', `${num}-RESERVED.md`), { force: true });
       return { code: args[0] === 'merge-tracker.mjs' ? merge : 0, stdout: '' };
     },
   };
@@ -113,7 +117,6 @@ test('a report career-ops already has for the link is reused without Claude', as
 
 test('the new report is the one with the reserved number', async (t) => {
   const { config, deps } = setup(t, { claude: (put) => {
-    put('007-RESERVED.md', '{}');
     put('006-decoy-2026-01-05.md', report('https://decoy.example/1', '1.0/5'));
     put('007-acme-2026-01-05.md', report('https://elsewhere.example/1', '4.2/5'));
     return { code: 0, stdout: '{"result":"Done."}' };
@@ -199,4 +202,53 @@ test('a dealbreaker tracker row is merged before its number is released', async 
   } });
   assert.equal((await analyse(config, deps, { url, jobText })).status, 'skipped');
   assert.deepEqual(calls.sh, ['reserve-report-num.mjs', 'merge-tracker.mjs', released]);
+});
+
+test('a failed run leaves nothing to be reused as a finished score', async (t) => {
+  for (const code of [1, 0]) { // Claude fails after writing, or merge-tracker fails
+    const { config, deps, calls, put } = setup(t, { merge: code ? 0 : 1, claude: () => {
+      put('007-acme-2026-01-05.md', report());
+      mkdirSync(join(config.dataDir, 'batch', 'tracker-additions'), { recursive: true });
+      writeFileSync(join(config.dataDir, 'batch', 'tracker-additions', '007-acme.tsv'), 'row');
+      return { code, stdout: '{"result":"x"}' };
+    } });
+    put('006-other-2026-01-01.md', report('https://other.example/1'));
+    await assert.rejects(analyse(config, deps, { url, jobText }));
+    await assert.rejects(analyse(config, deps, { url, jobText }));
+    assert.equal(calls.claude, 2);
+    assert.deepEqual(readdirSync(join(config.dataDir, 'reports')), ['006-other-2026-01-01.md']);
+    assert.equal(existsSync(join(config.dataDir, 'batch', 'tracker-additions', '007-acme.tsv')), false);
+  }
+});
+
+test('a reservation made outside dataDir is refused before Claude is called', async (t) => {
+  const { config, deps, calls } = setup(t, { sentinel: false });
+  await assert.rejects(analyse(config, deps, { url, jobText }), /CAREER_OPS_DATA_DIR/);
+  assert.equal(calls.claude, 0);
+  assert.equal(calls.sh.at(-1), released);
+});
+
+test('the Machine Summary score wins over the header', () => {
+  assert.equal(parseReport(report().replace('**Score:** 3.9/5', '**Score:** 2.0/5')).score, 3.9);
+  assert.equal(parseReport(report().replace('score: 3.9', 'other: 1')).score, 3.9);
+});
+
+test('an error result with exit 0 fails, and only error results mean Claude is unavailable', async (t) => {
+  const run = (result) => {
+    const s = setup(t, { claude: (put) => { put('007-acme-2026-01-05.md', report()); return { code: 0, stdout: JSON.stringify(result) }; } });
+    return analyse(s.config, s.deps, { url, jobText });
+  };
+  await assert.rejects(run({ subtype: 'success', is_error: true, result: 'Usage limit reached' }), ClaudeUnavailable);
+  await assert.rejects(run({ subtype: 'error_max_turns' }), (e) => !(e instanceof ClaudeUnavailable));
+  assert.equal((await run({ subtype: 'success', is_error: false, result: 'The advert says: log in, rate limit.' })).status, 'scored');
+});
+
+test('a failing release does not replace the original error', async (t) => {
+  const { config, deps } = setup(t, { claude: () => ({ code: 1, stdout: 'rate limit' }) });
+  const sh = deps.sh;
+  deps.sh = async (cmd, args, cwd) => {
+    if (args[1] === '--release') throw new Error('release broke');
+    return sh(cmd, args, cwd);
+  };
+  await assert.rejects(analyse(config, deps, { url, jobText }), ClaudeUnavailable);
 });

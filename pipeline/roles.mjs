@@ -48,7 +48,8 @@ export function parseReport(markdown) {
     .matchAll(/-[ \t]+(.*)/g)].map((m) => unquote(m[1]));
   const heading = md.match(/^# [^:\n]+:\s*(.+?)\s+[—–]\s+(.+)$/m);
   const verdict = md.match(/^## Verdict.*\n+(.+)$/m)?.[1] ?? field('Decision');
-  const score = field('Score').match(/^(\d+(?:\.\d+)?)\s*\/\s*5\b/);
+  const score = scalar('score').match(/^(\d+(?:\.\d+)?)(?![\d.])/)
+    ?? field('Score').match(/^(\d+(?:\.\d+)?)\s*\/\s*5\b/);
   return {
     url: field('URL'),
     company: scalar('company') || heading?.[1] || '',
