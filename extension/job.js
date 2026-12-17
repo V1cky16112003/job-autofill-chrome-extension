@@ -19,7 +19,9 @@ export function linkedInAdvert({ selection, title, body }) {
   if (selection.trim().length >= MIN_ADVERT) return selection.trim().slice(0, MAX_TEXT);
   const from = body.search(/^[ \t]*About the job[ \t]*$/m);
   // These headings start the sections about other jobs, after the selected advert.
-  const advert = from < 0 ? '' : body.slice(from).split(/^[ \t]*(?:Set alert for similar jobs|More jobs|Similar jobs|People also viewed|See more jobs like this|Looking for talent\?|Messaging)[ \t]*$/m)[0].trim();
+  const advert = from < 0 ? '' : body.slice(from).split(/^[ \t]*(?:Set alert for similar jobs|More jobs|Similar jobs|People also viewed|See more jobs like this|Looking for talent\?)[ \t]*$/m)[0]
+    // "Messaging" is also a skill an advert may list: cut there only below LinkedIn's company card, known by its follower count.
+    .replace(/(^[ \t]*About the company[ \t]*$[\s\S]*?^[ \t]*[\d,]+ followers\b[\s\S]*?)^[ \t]*Messaging[ \t]*$[\s\S]*/m, '$1').trim();
   if (advert.length < MIN_ADVERT) throw new Error('Could not find the advert on this page. Select the advert text, then click Analyse job again.');
   return `${title}\n${advert}`.slice(0, MAX_TEXT);
 }

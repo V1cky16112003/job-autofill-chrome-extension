@@ -187,8 +187,12 @@ test('LinkedIn: only the selected advert is read, never the whole page', () => {
 });
 
 test('LinkedIn: the messaging overlay is not part of the advert', () => {
-  const body = `${advert}\nMessaging\nSomeone: see you tomorrow`;
-  assert.equal(linkedInAdvert({ selection: '', title: 't', body }), `t\n${advert}`);
+  const read = (body) => linkedInAdvert({ selection: '', title: 't', body });
+  const company = `${advert}\nAbout the company\nAcme\n12,345 followers\nWe make things.`;
+  assert.equal(read(`${company}\nMessaging\nSomeone: see you tomorrow`), `t\n${company}`);
+  // A skills line in the advert, even under the advert's own company heading, is kept.
+  const skills = `${advert}\nAbout the company\nWe build chat tools.\nSkills\nMessaging\nKafka`;
+  assert.equal(read(skills), `t\n${skills}`);
 });
 
 test('Analyse on LinkedIn does not merge frames; elsewhere it does', async () => {

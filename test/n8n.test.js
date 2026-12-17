@@ -61,6 +61,15 @@ test('SETUP.md uses the same spool folder for the workflow, config and n8n file 
   }
 });
 
+test('SETUP.md keeps personal data, secrets and databases out of the data repo', () => {
+  const block = read('SETUP.md').split(/```gitignore\r?\n/)[1].split('```')[0].split(/\r?\n/).map((line) => line.trim());
+  for (const path of ['documents/', 'data/intake-snapshots/', 'data/reply-candidates.json', 'data/reply-proposals/',
+    'opencode.json', 'plugins.local/', 'data/contacts.tsv', 'data/Connections.csv', 'data/offers/',
+    'interview-prep/sessions/', '.career-ops-web/', '.env', '.mcp.json', '*.db', '*.db-wal', '*.db-shm']) {
+    assert.ok(block.includes(path), path);
+  }
+});
+
 test('the day is confirmed only after Send email succeeds', () => {
   assert.deepEqual(before(daily, 'Confirm sent'), [['Send email', 0]]);
   assert.equal(daily.nodes.find((n) => n.name === 'Confirm sent').parameters.command, `${RUN} daily-sent`);

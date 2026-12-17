@@ -1,6 +1,10 @@
 # Job search setup (Windows and macOS)
 
-Do steps 1 to 10 on each machine. Steps 2 and 3 create things once, on the first machine.
+Do steps 1 to 10 on the first machine. The second machine does all of them too, except that:
+
+- step 2 is only **Second machine** (clone, `CAREER_OPS_DATA_DIR`, the `doctor.mjs` check);
+- step 3 is only item 4 (the permission fence check), because it depends on that machine's paths;
+- step 4 applies the patch instead of making it.
 
 **Not yet verified.** Nothing here has been run on a real n8n install. The workflow files were written by hand from the n8n source (master branch; the npm release was 2.50.15 on 2026-12-17) and have never been imported. The Claude arguments in `pipeline/claude.mjs` are provisional until step 3 passes. Items marked (unverified) need a check the first time.
 
@@ -25,29 +29,62 @@ Keep it outside the career-ops folder (Claude is denied writes there). The path 
 First machine:
 
 1. Copy every existing User Layer path listed in career-ops `DATA_CONTRACT.md` to a dated backup folder.
-2. Create a **private** repo: `gh repo create career-ops-data --private --clone`.
+2. Go to your home folder first (`cd ~`), so the clone cannot land inside career-ops, then create a **private** repo:
+
+       cd ~
+       gh repo create career-ops-data --private --clone
+
 3. Copy the same paths into the clone. `cv.md` must be there, at the top: without it no CV is made.
 4. Copy career-ops `templates/cv-template.custom.tex` to `data/templates/cv-template.custom.tex` in the clone.
 5. Add `.gitignore`:
 
-       output/payload-*.json
-       data/cache/
-       data/logs/
-       *.bak
-       *.bak-*
-       *.lock
-       reports/*-RESERVED.md
-       data/contacts.tsv
-       data/Connections.csv
-       data/offers/
-       interview-prep/sessions/
-       .career-ops-web/
+```gitignore
+# other people's personal data
+data/contacts.tsv
+data/Connections.csv
+data/offers/
+data/reply-candidates.json
+data/reply-proposals/
+interview-prep/sessions/
+.career-ops-web/
+# your identity documents and the text extracted from them
+documents/
+data/intake-snapshots/
+# keys and personal tool config
+.env
+*.env
+.mcp.json
+opencode.json
+plugins.local/
+config/privacy.yml
+.pii-token-map.json
+# databases, rebuilt with: node tracker.mjs sync
+*.db
+*.db-wal
+*.db-shm
+# temporary files
+output/payload-*.json
+data/cache/
+data/logs/
+data/backups/
+*.bak
+*.bak-*
+*.tmp*
+*.lock
+reports/*-RESERVED.md
+```
 
-   The last five hold other people's personal data. Add any only on purpose: git history keeps what is pushed. Check `git status` for other lock or reservation files before committing.
-6. Commit and **push a first commit** (`git push -u origin HEAD`). A pull from an empty remote fails.
-7. `gh repo view --json visibility` must report `PRIVATE`.
+   The first two groups are personal. Add any of them only on purpose: git history keeps what is pushed.
+6. Before the first push, run `git add -A`, then `git status`, and read the whole file list. Name to yourself what is going up. Look for keys, other people's names or messages (also in `data/outcomes/` and `data/follow-ups.md`) and leftover lock files. To drop something: add it to `.gitignore`, then `git rm --cached <file>`.
+7. Commit and **push a first commit** (`git push -u origin HEAD`). A pull from an empty remote fails.
+8. `gh repo view --json visibility` must report `PRIVATE`.
 
-Second machine: back up its own data, `git clone` the repo to `~/career-ops-data`, then merge in anything that differs, choosing each conflict yourself, and push.
+Second machine: back up its own data, then clone outside career-ops:
+
+    cd ~
+    gh repo clone career-ops-data
+
+Merge in anything that differs, choosing each conflict yourself, repeat item 6, and push.
 
 The daily run adds a `.gitattributes` with `merge=union` for the append-only tracker files, so an edited row may appear twice after both machines ran.
 
@@ -58,13 +95,13 @@ Set `CAREER_OPS_DATA_DIR` to the clone for your user account, so interactive car
 
 In a new terminal, `node doctor.mjs --json` in career-ops must report `data_root` = the clone.
 
-Template check: build any CV payload with `node build-cv-latex.mjs <in.json> <out.tex> --template=custom` (after step 4 below) and confirm the `.tex` has no `Core Competencies`. The builder falls back to the base template without saying so. The custom template also does not compile if Work Experience or Certifications is empty, or there is no `contact_line`.
+Template check: build any CV payload with `node build-cv-latex.mjs <in.json> <out.tex> --template=custom` (after step 4 of this document) and confirm the `.tex` has no `Core Competencies`. The builder falls back to the base template without saying so. The custom template also does not compile if Work Experience or Certifications is empty, or there is no `contact_line`.
 
 ## 3. Prove the background run (once, before relying on anything)
 
 This uses your Claude plan. Do it after steps 4 and 5.
 
-1. Save a real advert to `request.json` in the spool folder as `gate.request.json`:
+1. In the spool folder, create `gate.request.json` with a real advert:
 
        {"action":"analyse","url":"https://the-posting","jobText":"at least 200 characters of the advert"}
 
@@ -84,19 +121,28 @@ Timings: not yet measured.
 
 The CV needs the local edit to career-ops `build-cv-latex.mjs`. A career-ops update that overwrites the file loses it, so keep the patch.
 
-On the PC, in the career-ops folder (use `--output`; PowerShell's `>` writes a file git cannot apply):
+On the PC, in the career-ops folder, save the patch into the data repo so it is backed up and reaches the Mac (use `--output`; PowerShell's `>` writes a file git cannot apply). The folder must exist first:
 
-    git diff --output=build-cv-latex.patch build-cv-latex.mjs
+    mkdir ~/career-ops-data/patches
+    git diff --output="$HOME/career-ops-data/patches/build-cv-latex.patch" build-cv-latex.mjs
 
-Copy the patch to the Mac, then in its career-ops folder:
+Commit and push the data repo. On the Mac, pull it, then in its career-ops folder:
 
-    git apply --ignore-whitespace build-cv-latex.patch
+    git apply --ignore-whitespace ~/career-ops-data/patches/build-cv-latex.patch
+
+After a career-ops update overwrites the file, apply the same command again.
 
 ## 5. Pipeline config
 
 Create the spool folder now. The n8n write node fails if it does not exist.
 
-    mkdir -p ~/.job-pipeline/spool        (PowerShell: mkdir -Force $HOME\.job-pipeline\spool)
+macOS:
+
+    mkdir -p ~/.job-pipeline/spool
+
+Windows (PowerShell):
+
+    mkdir -Force $HOME\.job-pipeline\spool
 
 `~/.job-pipeline/config.json`, with full paths (forward slashes work on Windows):
 
@@ -175,7 +221,7 @@ In PowerShell, after step 6:
 
     $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -Command "n8n.cmd start"'
     $t = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
-    $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
     Register-ScheduledTask -TaskName 'n8n' -Action $a -Trigger $t -Settings $s
 
 (unverified)
@@ -192,6 +238,7 @@ launchd has a minimal `PATH` and expands neither `~` nor `$HOME`, so write every
         <string>/opt/homebrew/bin/n8n</string><string>start</string>
       </array>
       <key>RunAtLoad</key><true/>
+      <key>KeepAlive</key><true/>
       <key>EnvironmentVariables</key><dict>
         <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
         <key>N8N_LISTEN_ADDRESS</key><string>127.0.0.1</string>
