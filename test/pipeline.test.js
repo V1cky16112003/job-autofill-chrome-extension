@@ -109,6 +109,20 @@ test('roles round-trip', (t) => {
   assert.deepEqual(readRole(config, `${url}?utm_source=x`), role);
 });
 
+test('a role file that does not fit its own name is ignored', (t) => {
+  const { config } = setup(t);
+  const key = roleKey(url, urlKey);
+  const good = { key, url, status: 'scored', cv: { path: `output/cv-${key}.pdf` } };
+  writeRole(config, good);
+  const path = join(config.dataDir, 'pipeline-state', 'roles', `${key}.json`);
+  assert.deepEqual(readRole(config, url), good);
+  for (const bad of [{ key: '../../../x' }, { key: '0123456789abcdef' }, { key: undefined },
+    { cv: { path: '../x.pdf' } }, { cv: { path: 'output/../../x.pdf' } }, { cv: {} }]) {
+    writeFileSync(path, JSON.stringify({ ...good, ...bad }));
+    assert.equal(readRole(config, url), null, JSON.stringify(bad));
+  }
+});
+
 test('analyse scores once and reuses the result', async (t) => {
   const { config, deps, calls } = setup(t);
   const a = await analyse(config, deps, { url, jobText });
@@ -202,7 +216,7 @@ test('Claude arguments', () => {
     'Edit(//d/data/config/**)', 'Edit(//d/data/modes/**)',
     // Git runs what these say, and the fact check reads voice-dna.
     'Edit(//d/data/.git/**)', 'Edit(//d/data/**/.git/**)', 'Edit(//d/data/.gitignore)', 'Edit(//d/data/.gitattributes)',
-    'Edit(//d/data/voice-dna.md)', '--output-format', 'json']);
+    'Edit(//d/data/voice-dna.md)', 'Edit(//d/data/pipeline-state/**)', '--output-format', 'json']);
   const mac = claudeArgs({ careerOpsDir: '/Users/a/career-ops', dataDir: '/Users/a/data/' }, '');
   assert.ok(mac.includes('Edit(//Users/a/career-ops/**)'));
   assert.ok(mac.includes('Edit(//Users/a/data/modes/**)'));

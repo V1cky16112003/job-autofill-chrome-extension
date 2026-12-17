@@ -16,9 +16,12 @@ export const keyFor = (config, url) => roleKey(url, require(join(config.careerOp
 
 const rolePath = (config, key) => join(config.dataDir, 'pipeline-state', 'roles', `${key}.json`);
 
+// The file is shared between machines and its values become paths: one that does not fit its name is ignored.
 export function readRole(config, url) {
+  const key = keyFor(config, url);
   try {
-    return JSON.parse(readFileSync(rolePath(config, keyFor(config, url)), 'utf8'));
+    const role = JSON.parse(readFileSync(rolePath(config, key), 'utf8'));
+    return role?.key === key && (!role.cv || role.cv.path === `output/cv-${key}.pdf`) ? role : null;
   } catch (err) {
     if (err.code === 'ENOENT') return null;
     throw err;
