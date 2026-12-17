@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, renameSync, rmSync, existsSync, readdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
@@ -65,8 +65,8 @@ function setup(t, { claude, num = '007', merge = 0, sentinel = true, git = {} } 
     async sh(cmd, args, cwd) {
       if (cmd === 'git') {
         assert.equal(cwd, dataDir);
-        assert.deepEqual(args.slice(0, 2), ['-c', 'core.hooksPath=/dev/null'], 'data repo hooks are off');
-        const command = args.slice(2).join(' ');
+        assert.deepEqual(args.slice(0, 4), ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'], 'data repo hooks are off');
+        const command = args.slice(4).join(' ');
         calls.git.push(command);
         // Default: a repository with no remote and nothing to commit.
         return { code: 0, stdout: '', ...git[command] };
@@ -215,7 +215,8 @@ test('Claude arguments', () => {
     '--disallowedTools', 'Edit(//g/x y/career-ops/**)', 'Edit(//d/data/cv.md)', 'Edit(//d/data/article-digest.md)',
     'Edit(//d/data/config/**)', 'Edit(//d/data/modes/**)',
     // Git runs what these say, and the fact check reads voice-dna.
-    'Edit(//d/data/.git/**)', 'Edit(//d/data/**/.git/**)', 'Edit(//d/data/.gitignore)', 'Edit(//d/data/.gitattributes)',
+    // A plain file named .git points git at another folder's config.
+    'Edit(//d/data/.git)', 'Edit(//d/data/**/.git)', 'Edit(//d/data/.git/**)', 'Edit(//d/data/**/.git/**)', 'Edit(//d/data/.gitignore)', 'Edit(//d/data/.gitattributes)',
     'Edit(//d/data/voice-dna.md)', 'Edit(//d/data/pipeline-state/**)', '--output-format', 'json']);
   const mac = claudeArgs({ careerOpsDir: '/Users/a/career-ops', dataDir: '/Users/a/data/' }, '');
   assert.ok(mac.includes('Edit(//Users/a/career-ops/**)'));
@@ -466,7 +467,7 @@ test('a push rejected because the other machine pushed is pulled and pushed agai
   let pushes = 0;
   deps.sh = async (cmd, args, cwd) => {
     const result = await sh(cmd, args, cwd);
-    return args[2] === 'push' && ++pushes === 1 ? { code: 1, stdout: 'rejected' } : result;
+    return args[4] === 'push' && ++pushes === 1 ? { code: 1, stdout: 'rejected' } : result;
   };
   request(config, 'a1');
   assert.equal((await runJob(config, deps, 'a1')).state, 'done');
@@ -599,7 +600,7 @@ test('a rejected claim push backs off', async (t) => {
   let pulls = 0;
   s.deps.sh = async (cmd, args, cwd) => {
     // The second pull brings the other machine's claim.
-    if (args[2] === 'pull' && ++pulls === 2) s.putDay({});
+    if (args[4] === 'pull' && ++pulls === 2) s.putDay({});
     return sh(cmd, args, cwd);
   };
   assert.equal((await daily(s.config, s.deps)).send, false);
@@ -1016,6 +1017,33 @@ test('a git hook in the data folder does not run', async (t) => {
   assert.equal(git(pc, 'status', '--porcelain').stdout, '');
 });
 
+test('a planted .git file cannot make git run a command, and is refused by name', async (t) => {
+  const { root, git, put, pc, sh } = clones(t);
+  const marker = join(root, 'ran').replaceAll('\\', '/');
+  const fake = join(pc, 'jds', 'fake');
+  put(fake, 'a.md', 'a\n');
+  for (const args of [['init'], ['config', 'user.email', 'a@b.c'], ['config', 'user.name', 't'], ['add', '-A'], ['commit', '-m', 'x'],
+    ['config', 'core.fsmonitor', `echo ran >> '${marker}' #`]]) assert.equal(git(fake, ...args).code, 0, args[0]);
+  rmSync(marker, { force: true });
+  // git will not take a folder called .git here, so the planted one has another name and a plain file points at it.
+  renameSync(join(fake, '.git'), join(pc, 'jds', 'gitdir'));
+  put(pc, 'jds/fake/.git', 'gitdir: ../gitdir\n');
+  // The attack is real: with the plain flags this stages a gitlink, then runs the command.
+  git(pc, 'add', 'jds/fake');
+  git(pc, 'status');
+  assert.ok(existsSync(marker), 'the reproduction no longer runs the command');
+  rmSync(marker);
+  git(pc, '-c', 'core.fsmonitor=false', 'status');
+  assert.equal(existsSync(marker), false, 'the flag reaches the nested repository');
+  git(pc, '-c', 'core.fsmonitor=false', 'rm', '--cached', '-f', 'jds/fake');
+  rmSync(marker, { force: true });
+
+  const repo = await dataRepo({ dataDir: pc }, { sh });
+  await assert.rejects(repo.push(), (e) => e.message.includes(join(pc, 'jds', 'fake', '.git')));
+  assert.equal(existsSync(marker), false);
+  assert.doesNotMatch(git(pc, '-c', 'core.fsmonitor=false', 'ls-files', '-s').stdout, /^160000/m);
+});
+
 // A scored role with its advert, report and template; fake builder and compiler.
 function cvSetup(t, { score = 3.9, built = template.replace('{{NAME}}', 'A'), compile, buildFails } = {}) {
   const payload = () => join(s.config.dataDir, 'output', `payload-${key}.json`);
@@ -1166,7 +1194,7 @@ test('output files take the upstream copy in a rebase conflict', async (t) => {
   let pulls = 0;
   const { config, deps, calls } = setup(t, { git: { ...remote, 'diff --name-only --diff-filter=U -z': { stdout: 'output/cv-a.pdf\0' } } });
   const sh = deps.sh;
-  deps.sh = async (cmd, args, cwd) => (args[2] === 'pull' && !pulls++ ? { code: 1, stdout: 'CONFLICT' } : sh(cmd, args, cwd));
+  deps.sh = async (cmd, args, cwd) => (args[4] === 'pull' && !pulls++ ? { code: 1, stdout: 'CONFLICT' } : sh(cmd, args, cwd));
   await (await dataRepo(config, deps)).pull();
   assert.ok(calls.git.includes('checkout --ours -- output/cv-a.pdf'));
 });

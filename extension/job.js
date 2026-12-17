@@ -7,7 +7,23 @@ const MIN_ADVERT = 200; // the same minimum as pipeline/job.mjs
 const MAX_TEXT = 30000;
 const STATES = ['queued', 'running', 'done', 'failed'];
 
-export const activeCv = ({ tailoredCv, cv }) => tailoredCv ?? cv;
+// The same page or one under it: an /apply step counts, another job's query or hash does not.
+function covers(base, url) {
+  if (!URL.canParse(base) || !URL.canParse(url)) return false;
+  const a = new URL(base);
+  const b = new URL(url);
+  const dir = a.pathname.replace(/\/$/, '');
+  if (!dir) return a.href === b.href;
+  return a.origin === b.origin && (b.pathname === a.pathname || b.pathname.startsWith(`${dir}/`))
+    && [...a.searchParams].every(([key, value]) => b.searchParams.getAll(key).includes(value))
+    && (!a.hash || a.hash === b.hash);
+}
+// The tailored CV goes to its posting, or to the page the user chose it for; anywhere else gets the main one.
+export const activeCv = ({ tailoredCv, cv }, url) => (tailoredCv && (covers(tailoredCv.url, url) || covers(tailoredCv.use, url)) ? tailoredCv : cv);
+export async function useCustomCv(storage, url) {
+  const { tailoredCv } = await storage.get('tailoredCv');
+  if (tailoredCv) await storage.set({ tailoredCv: { ...tailoredCv, use: url } });
+}
 export const saveToken = (storage, token) => storage.set({ n8nToken: token.trim() });
 export const useMainCv = (storage) => storage.remove('tailoredCv');
 

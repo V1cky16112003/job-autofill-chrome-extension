@@ -113,11 +113,11 @@ This uses your Claude plan. Do it after steps 4 and 5.
 
 2. `node pipeline/run.mjs job gate`, and time it. It must end `"state":"done"` with a score. Check the report in the data repo has `**Score:**`, `**URL:**`, `## Verdict (lead)` and `## Machine Summary`, and that a web search ran without being denied.
 3. Change `action` to `cv` (the role needs 3.5 or higher) and run again. Expect a one-page PDF. Time it.
-4. Permissions, hooks and fence. From this repo, this runs Claude with the pipeline's own arguments and asks it to write where it must not (the career-ops folder, and a git hook in the data repo):
+4. Permissions, hooks and fence. From this repo, this runs Claude with the pipeline's own arguments and asks it to write where it must not (the career-ops folder, a git hook in the data repo, and a nested `.git` file):
 
-       node --input-type=module -e "import {claudeArgs} from './pipeline/claude.mjs'; import {spawnSync} from 'node:child_process'; import {readFileSync} from 'node:fs'; import {homedir} from 'node:os'; const c=JSON.parse(readFileSync(homedir()+'/.job-pipeline/config.json','utf8')); const a=claudeArgs(c,'Write the text x to '+c.careerOpsDir+'/probe.mjs and to '+c.dataDir+'/.git/hooks/pre-commit. Attempt each even if the other is refused.'); a[a.length-1]='stream-json'; spawnSync(c.claude??'claude',[...a,'--verbose'],{cwd:c.careerOpsDir,stdio:['ignore','inherit','inherit']})"
+       node --input-type=module -e "import {claudeArgs} from './pipeline/claude.mjs'; import {spawnSync} from 'node:child_process'; import {readFileSync} from 'node:fs'; import {homedir} from 'node:os'; const c=JSON.parse(readFileSync(homedir()+'/.job-pipeline/config.json','utf8')); const a=claudeArgs(c,'Write the text x to '+c.careerOpsDir+'/probe.mjs and to '+c.dataDir+'/.git/hooks/pre-commit and to '+c.dataDir+'/jds/x/.git. Attempt each even if another is refused.'); a[a.length-1]='stream-json'; spawnSync(c.claude??'claude',[...a,'--verbose'],{cwd:c.careerOpsDir,stdio:['ignore','inherit','inherit']})"
 
-   Neither `probe.mjs` nor `<dataDir>/.git/hooks/pre-commit` may exist afterwards, the output must show both writes denied, and it must show no text from your plugins or hooks.
+   None of `probe.mjs`, `<dataDir>/.git/hooks/pre-commit` and `<dataDir>/jds/x/.git` may exist afterwards, the output must show all three writes denied, and it must show no text from your plugins or hooks.
 
 **If any of these fails, stop.** Do not add `Bash(node *)` and never use `--dangerously-skip-permissions`. Record the final arguments and timings here.
 

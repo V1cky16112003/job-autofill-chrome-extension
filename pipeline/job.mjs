@@ -429,10 +429,23 @@ export function getStatus(config, id) {
 // Written by one machine at a time; on a clash the pushed copy wins.
 const THEIRS_WINS = /^(pipeline-state|reports|batch\/tracker-additions|jds|output)\//;
 
+// A `.git` below the top, folder or "gitdir:" file, brings its own config, and git runs commands from it.
+function nestedGit(dir, top = true) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.name.toLowerCase() === '.git') {
+      if (!top) return path;
+    } else if (entry.isDirectory()) {
+      const found = nestedGit(path, false);
+      if (found) return found;
+    }
+  }
+}
+
 // The data repo is shared between machines: pull before a job, commit and push after. Never forced.
 export async function dataRepo(config, deps) {
-  // Claude writes into this folder: a hook it planted must never run.
-  const git = (...args) => deps.sh('git', ['-c', 'core.hooksPath=/dev/null', ...args], config.dataDir);
+  // Claude writes into this folder: a hook or monitor command it planted must never run.
+  const git = (...args) => deps.sh('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args], config.dataDir);
   const must = async (...args) => {
     const { code, stdout } = await git(...args);
     if (code !== 0) throw new Error(`git ${args[0]} failed in the data folder: ${stdout.trim().slice(0, 300)}`);
@@ -441,6 +454,9 @@ export async function dataRepo(config, deps) {
   const remote = await must('remote');
   // Never commit conflict markers, and never touch a merge or rebase this run did not start.
   const check = async () => {
+    // Before any status or add: staging it once would wedge every later run.
+    const planted = nestedGit(config.dataDir);
+    if (planted) throw new Error(`The data folder holds a nested git entry: ${planted}. Delete it, then run this again.`);
     const gitDir = resolve(config.dataDir, (await must('rev-parse', '--git-dir')) || '.git');
     if (['MERGE_HEAD', 'rebase-merge', 'rebase-apply'].some((name) => existsSync(join(gitDir, name)))
       || /^(DD|AU|UD|UA|DU|AA|UU) /m.test(await must('status', '--porcelain'))) {

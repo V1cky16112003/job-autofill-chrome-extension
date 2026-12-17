@@ -1,5 +1,5 @@
 import { norm, resolve, checkAnswer, isConsent, matchEntries, wrongCountry } from './match.js';
-import { activeCv, analyseJob, cvNote, resume, saveToken, submit, useMainCv } from './job.js';
+import { activeCv, analyseJob, cvNote, resume, saveToken, submit, useCustomCv, useMainCv } from './job.js';
 
 const $ = (id) => document.getElementById(id);
 const status = (t) => ($('status').textContent = t);
@@ -14,8 +14,10 @@ const make = (tag, props, ...kids) => {
 let tabId;
 const run = (target, func, ...args) => chrome.scripting.executeScript({ target: { tabId, ...target }, func, args });
 
+const activeTab = async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+
 async function connect() {
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const tab = await activeTab();
   if (!/^https:/.test(tab?.url ?? '')) throw new Error('Open a job application page first.');
   const origins = [`${new URL(tab.url).origin}/*`];
   if (!(await chrome.permissions.contains({ origins })) && !(await chrome.permissions.request({ origins })))
@@ -25,9 +27,7 @@ async function connect() {
   return tab;
 }
 
-async function askAi(fields, data) {
-  const { profile } = data;
-  const cv = activeCv(data);
+async function askAi(fields, profile, cv) {
   // An embedded form has the questions; the page around it has the advert.
   const texts = await run({ frameIds: [...new Set([0, fields[0].frameId])] }, () => jobFill.jobText());
   const jobText = texts.map((t) => t.result ?? '').join('\n\n');
@@ -66,14 +66,13 @@ async function write(fields, cv) {
 
 async function fillPage(retried = false, note = '') {
   const data = await load();
-  const cv = activeCv(data);
   if (!data.profile.email) {
     $('setup').open = true;
     return status('Add your profile below first.');
   }
   $('results').replaceChildren();
   status('Reading the form…');
-  await connect();
+  const cv = activeCv(data, (await connect()).url);
   // A company page often embeds the real form. Then ignore the page's own search and newsletter boxes.
   const all = await run({ allFrames: true }, () => globalThis.jobFill?.known);
   const known = all.filter((f) => f.result);
@@ -120,7 +119,7 @@ async function fillPage(retried = false, note = '') {
   if (unknown.length && data.profile.useAi) {
     status(`Drafting ${unknown.length} answers with Claude…`);
     try {
-      const answers = await askAi(unknown, data);
+      const answers = await askAi(unknown, data.profile, cv);
       for (const f of unknown) {
         const values = checkAnswer(f, answers.get(f));
         if (values.length) Object.assign(f, { values, source: 'Claude draft' });
@@ -212,11 +211,19 @@ $('analyse').onclick = () => {
 $('customise').onclick = () => submit(n8n, { action: 'cv', url: shown.url, jobText: shown.jobText, label: shown.label, role: shown.role }, showJob);
 
 async function showCv() {
-  const { tailoredCv } = await load();
+  const data = await load();
+  const { tailoredCv, cv } = data;
+  const custom = !!tailoredCv && activeCv(data, (await activeTab())?.url) === tailoredCv;
   $('usingCv').hidden = !tailoredCv;
-  $('usingName').textContent = tailoredCv?.name ?? '';
+  $('usingName').textContent = custom ? tailoredCv.name : cv ? `${cv.name} (your main CV)` : 'none saved';
+  $('openCv').hidden = $('mainCv').hidden = !custom;
+  $('customCv').hidden = custom;
+  $('customCv').textContent = `Use the custom CV for ${tailoredCv?.company || 'the analysed job'}`;
 }
-chrome.storage.onChanged.addListener((changes) => changes.tailoredCv && showCv());
+chrome.storage.onChanged.addListener((changes) => (changes.tailoredCv || changes.cv) && showCv());
+chrome.tabs.onActivated.addListener(() => showCv());
+chrome.tabs.onUpdated.addListener((id, changes) => changes.url && showCv());
+$('customCv').onclick = async () => useCustomCv(chrome.storage.local, (await activeTab())?.url);
 $('openCv').onclick = async () => {
   const { tailoredCv } = await load();
   const bytes = Uint8Array.from(atob(tailoredCv.base64), (c) => c.charCodeAt(0));

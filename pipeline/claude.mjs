@@ -18,7 +18,7 @@ export function claudeArgs(config, prompt) {
     // pipeline-state is our code's own record; its values become file paths.
     '--disallowedTools', `Edit(${fence(config.careerOpsDir)}/**)`,
     ...['cv.md', 'article-digest.md', 'config/**', 'modes/**',
-      '.git/**', '**/.git/**', '.gitignore', '.gitattributes', 'voice-dna.md', 'pipeline-state/**'].map((path) => `Edit(${data}/${path})`),
+      '.git', '**/.git', '.git/**', '**/.git/**', '.gitignore', '.gitattributes', 'voice-dna.md', 'pipeline-state/**'].map((path) => `Edit(${data}/${path})`),
     '--output-format', 'json'];
 }
 

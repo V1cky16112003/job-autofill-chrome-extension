@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { activeCv, analyseJob, cvNote, linkedInAdvert, resume, saveToken, submit, useMainCv, view } from '../extension/job.js';
+import { activeCv, analyseJob, cvNote, linkedInAdvert, resume, saveToken, submit, useCustomCv, useMainCv, view } from '../extension/job.js';
 
 const MAIN = { name: 'main.pdf', base64: 'bWFpbg==' };
 const role = (over) => ({ status: 'scored', company: 'Acme', title: 'Analyst', score: 4.2, verdict: 'Good fit', gaps: ['dbt'], reason: '', ...over });
@@ -60,7 +60,7 @@ test('Customise stores the CV with its company, and the main CV is untouched', a
   assert.deepEqual(JSON.parse(calls[0].body), { action: 'cv', url: 'https://x.test/job/1', jobText: 'the advert' });
   assert.deepEqual(deps.storage.data.tailoredCv, { name: tailored.name, base64: tailored.base64, company: 'Acme', title: 'Analyst', url: 'https://x.test/job/1' });
   assert.deepEqual(deps.storage.data.cv, MAIN);
-  assert.equal(activeCv(deps.storage.data).name, tailored.name);
+  assert.equal(activeCv(deps.storage.data, 'https://x.test/job/1').name, tailored.name);
   assert.equal(last().busy, false);
 });
 
@@ -70,7 +70,7 @@ test('Use my main CV removes only tailoredCv', async () => {
   await resume(deps, show);
   await useMainCv(deps.storage);
   assert.deepEqual(Object.keys(deps.storage.data).sort(), ['cv', 'job', 'n8nToken', 'profile']);
-  assert.equal(activeCv(deps.storage.data).name, 'main.pdf');
+  assert.equal(activeCv(deps.storage.data, 'https://x.test/1').name, 'main.pdf');
   // Reopening the panel shows the result again, without bringing the tailored CV back.
   await resume(deps, show);
   assert.equal(deps.storage.data.tailoredCv, undefined);
@@ -166,7 +166,7 @@ test('Fill uploads the tailored CV when there is one', async (t) => {
   await page.setContent('<form><label for="f">Upload CV</label><input id="f" type="file"></form>');
   await page.addScriptTag({ path: path.resolve(import.meta.dirname, '../extension/engine.js') });
   await page.evaluate(() => jobFill.scan());
-  await page.evaluate((cv) => jobFill.fill([{ id: 0, values: ['cv'] }], cv), activeCv({ cv: MAIN, tailoredCv: tailored }));
+  await page.evaluate((cv) => jobFill.fill([{ id: 0, values: ['cv'] }], cv), activeCv({ cv: MAIN, tailoredCv: { ...tailored, url: 'https://x.test/1' } }, 'https://x.test/1'));
   assert.deepEqual(await page.evaluate(async () => [f.files[0].name, await f.files[0].text()]), [tailored.name, 'tailored']);
 });
 
@@ -233,6 +233,23 @@ test('Analyse on another job drops the tailored CV; its own job keeps or restore
   assert.deepEqual((await analyse({ tailoredCv: mine }, mine.url, new TypeError('fetch failed'))).tailoredCv, mine);
   const back = await analyse({}, mine.url, { id: 'a1' }, done({ cv: tailored }));
   assert.equal(back.tailoredCv.url, mine.url);
+});
+
+test('the tailored CV goes only to its own posting and pages under it, unless chosen', async () => {
+  const at = (posting, tab, extra) => activeCv({ cv: MAIN, tailoredCv: { ...tailored, url: posting, ...extra } }, tab).name === tailored.name;
+  const job = 'https://x.test/jobs/1';
+  for (const tab of [job, `${job}/`, `${job}/apply`, `${job}?source=li`, `${job}#form`]) assert.ok(at(job, tab), tab);
+  for (const tab of ['https://x.test/jobs/2', 'https://x.test/jobs/12', 'https://x.test/jobs', 'https://ats.test/jobs/1', '', undefined]) assert.equal(at(job, tab), false, tab);
+  assert.equal(at('https://x.test/search?currentJobId=1', 'https://x.test/search?currentJobId=2'), false);
+  assert.equal(at('https://x.test/', 'https://x.test/other'), false);
+  assert.equal(at('https://x.test/#/job/1', 'https://x.test/#/job/2'), false);
+  assert.equal(at(undefined, job), false);
+
+  const storage = fakeStorage({ cv: MAIN, tailoredCv: { ...tailored, url: job } });
+  await useCustomCv(storage, 'https://ats.test/acme/7');
+  const chosen = (tab) => activeCv(storage.data, tab).name === tailored.name;
+  assert.ok(chosen('https://ats.test/acme/7') && chosen('https://ats.test/acme/7/step2') && chosen(job));
+  assert.equal(chosen('https://ats.test/other/8'), false);
 });
 
 test('Fill names the CV it uploaded', () => {
