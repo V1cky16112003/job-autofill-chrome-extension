@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { roleKey, parseReport, readRole, writeRole } from '../pipeline/roles.mjs';
 import { claudeArgs, runClaude } from '../pipeline/claude.mjs';
 import { analyse, ClaudeUnavailable, getStatus, runJob, withLock } from '../pipeline/job.mjs';
+import { daily } from '../pipeline/daily.mjs';
 
 // The real career-ops url-key.mjs; only ever imported, never written to.
 const careerOpsDir = process.env.CAREER_OPS_DIR || resolve(fileURLToPath(import.meta.url), '../../../career-ops');
@@ -504,4 +505,183 @@ test('a data repo left mid-merge, mid-rebase or unmerged fails the job and is le
     assert.ok(!calls.git.some((c) => /^(add|commit|pull|push|rebase|merge)/.test(c)));
     assert.equal(calls.claude, 0);
   }
+});
+
+const NOW = new Date(2026, 2, 10, 9, 0);
+const TODAY = '2026-03-10';
+const jobUrl = (n) => `https://acme.example/jobs/${n}`;
+const historyRow = (n, { seen = TODAY, status = 'added' } = {}) => `${jobUrl(n)}\t${seen}\tgreenhouse\tRole ${n}\tCo ${n}\t${status}\tLondon`;
+
+// setup() plus a fake scan, fake browser-extract and a Claude that scores the URL it is given.
+function dailySetup(t, { rows = [historyRow(1)], scores = {}, scanCode = 0, pages = {}, onClaude, ...options } = {}) {
+  const s = setup(t, options);
+  const { config, deps, calls } = s;
+  config.machine = 'pc';
+  deps.now = () => NOW;
+  mkdirSync(join(config.dataDir, 'data'));
+  mkdirSync(join(config.dataDir, 'pipeline-state'));
+  writeFileSync(join(config.dataDir, 'pipeline-state', 'since'), '2026-03-01\n');
+  calls.scored = [];
+  const sh = deps.sh;
+  deps.sh = async (cmd, args, cwd) => {
+    if (args[0] === 'scan.mjs') {
+      calls.sh.push('scan.mjs');
+      writeFileSync(join(config.dataDir, 'data', 'scan-history.tsv'),
+        ['url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation', ...rows, ''].join('\n'));
+      return { code: scanCode, stdout: scanCode ? 'portals.yml is broken' : '' };
+    }
+    if (args[0] === 'browser-extract.mjs') {
+      return pages[args[1]] ?? { code: 0, stdout: JSON.stringify({ url: args[1], text: jobText }) };
+    }
+    return sh(cmd, args, cwd);
+  };
+  deps.claude = async (prompt) => {
+    const link = prompt.match(/Posting URL: (\S+)\. /)[1];
+    calls.claude++;
+    calls.scored.push(link);
+    const failure = await onClaude?.(link);
+    if (failure) return failure;
+    s.put('007-acme-2026-01-05.md', report(link, scores[link] ?? '3.9/5'));
+    return { code: 0, stdout: '{"result":"Done."}' };
+  };
+  const day = () => JSON.parse(readFileSync(join(config.dataDir, 'pipeline-state', 'day.json'), 'utf8'));
+  const putDay = (value) => writeFileSync(join(config.dataDir, 'pipeline-state', 'day.json'),
+    JSON.stringify({ date: TODAY, machine: 'mac', heartbeat: NOW.toISOString(), picked: [], emailed: false, ...value }));
+  return { ...s, day, putDay };
+}
+const minutesAgo = (m) => new Date(NOW - m * 60_000).toISOString();
+
+test('runs once a day across machines', async (t) => {
+  const { config, deps, calls, day } = dailySetup(t);
+  assert.equal((await daily(config, deps)).send, true);
+  assert.deepEqual([day().date, day().machine, day().emailed, day().picked], [TODAY, 'pc', true, [jobUrl(1)]]);
+  assert.match(readFileSync(join(config.dataDir, '.gitattributes'), 'utf8'), /^data\/applications\.md merge=union$/m);
+  assert.equal((await daily({ ...config, machine: 'mac' }, deps)).send, false);
+  assert.equal(calls.claude, 1);
+});
+
+test('a rejected claim push backs off', async (t) => {
+  const s = dailySetup(t, { git: { ...remote, push: { code: 1, stdout: 'rejected' } } });
+  const sh = s.deps.sh;
+  let pulls = 0;
+  s.deps.sh = async (cmd, args, cwd) => {
+    // The second pull brings the other machine's claim.
+    if (args[0] === 'pull' && ++pulls === 2) s.putDay({});
+    return sh(cmd, args, cwd);
+  };
+  assert.equal((await daily(s.config, s.deps)).send, false);
+  assert.ok(s.calls.git.includes('reset --keep HEAD~1'));
+  assert.ok(!s.calls.sh.includes('scan.mjs'));
+  assert.equal(s.calls.claude, 0);
+});
+
+test('a claim 61 minutes old is taken over, 59 is not', async (t) => {
+  const picked = [jobUrl(1), jobUrl(2)];
+  for (const [age, send] of [[59, false], [61, true]]) {
+    const { config, deps, calls, day, putDay } = dailySetup(t, { rows: [1, 2, 3].map((n) => historyRow(n)) });
+    writeRole(config, { key: roleKey(jobUrl(1), urlKey), url: jobUrl(1), status: 'scored', company: 'Done Co', title: 'Analyst', score: 4.2, verdict: 'Apply.', gaps: [] });
+    putDay({ heartbeat: minutesAgo(age), picked });
+    const result = await daily(config, deps);
+    assert.equal(result.send, send, `${age}`);
+    assert.deepEqual(calls.scored, send ? [jobUrl(2)] : []);
+    if (!send) continue;
+    assert.match(result.text, /4\.2\/5 {2}Done Co — Analyst\nApply\.\nhttps:\/\/acme\.example\/jobs\/1/);
+    assert.equal(day().machine, 'pc');
+  }
+});
+
+test('a run stops if the other machine took over while it was scoring', async (t) => {
+  const s = dailySetup(t, { rows: [historyRow(1), historyRow(2)], onClaude: () => s.putDay({}) });
+  assert.equal((await daily(s.config, s.deps)).send, false);
+  assert.equal(s.calls.claude, 1);
+  assert.equal(s.day().machine, 'mac');
+});
+
+test('scores at most 10, newest first, ignoring rows from before install', async (t) => {
+  const rows = [
+    historyRow('old', { seen: '2026-02-28' }),
+    historyRow('skipped', { status: 'skipped_title' }),
+    ...Array.from({ length: 11 }, (_, i) => historyRow(i, { seen: `2026-03-${String(i + 1).padStart(2, '0')}` })),
+    `file:///etc/passwd\t${TODAY}\tx\tt\tc\tadded\t`,
+  ];
+  const { config, deps, calls } = dailySetup(t, { rows });
+  await daily(config, deps);
+  assert.deepEqual(calls.scored, Array.from({ length: 10 }, (_, i) => jobUrl(10 - i)));
+});
+
+test('3.5 is emailed, 3.4 is not', async (t) => {
+  const { config, deps } = dailySetup(t, { rows: [historyRow(1), historyRow(2)], scores: { [jobUrl(1)]: '3.5/5', [jobUrl(2)]: '3.4/5' } });
+  const { text, subject } = await daily(config, deps);
+  assert.match(subject, /1 role/);
+  assert.match(text, /3\.5\/5 {2}ACME — Data Scientist \(Junior\)\nConsider\. Fit is fair; forecasting is missing\.\nhttps:\/\/acme\.example\/jobs\/1/);
+  assert.doesNotMatch(text, /jobs\/2/);
+});
+
+test('nothing qualifying still sends "nothing today"', async (t) => {
+  const { config, deps, day } = dailySetup(t, { rows: [] });
+  const result = await daily(config, deps);
+  assert.equal(result.send, true);
+  assert.match(result.text, /nothing today/i);
+  assert.equal(day().emailed, true);
+});
+
+test('Claude unavailable stops the batch, explains, marks no role failed', async (t) => {
+  const { config, deps, calls } = dailySetup(t, { rows: [historyRow(1), historyRow(2)], onClaude: () => ({ code: 1, stdout: 'Please log in' }) });
+  const result = await daily(config, deps);
+  assert.equal(result.send, true);
+  assert.match(result.text, /Please log in/);
+  assert.doesNotMatch(result.text, /Could not score/);
+  assert.equal(calls.claude, 1);
+  assert.equal(readRole(config, jobUrl(2)), null);
+  assert.equal(readRole(config, jobUrl(1)), null);
+});
+
+test('one failed role is named in the email and the rest continue', async (t) => {
+  const { config, deps, calls } = dailySetup(t, {
+    rows: [historyRow(1), historyRow(2), historyRow(3)],
+    pages: { [jobUrl(2)]: { code: 1, stdout: '{"error":"posting is no longer available","code":"unavailable"}\n' } },
+    onClaude: (link) => link === jobUrl(3) && { code: 1, stdout: 'crashed' },
+  });
+  const result = await daily(config, deps);
+  assert.match(result.text, /Could not score:\nCo 3 — Role 3: .*crashed/);
+  assert.equal(readRole(config, jobUrl(3)), null);
+  assert.equal(readRole(config, jobUrl(2)).status, 'skipped'); // unreadable, not failed
+  assert.deepEqual(calls.scored, [jobUrl(3), jobUrl(1)]);
+});
+
+test('a failed scan or a missing browser sends an error email', async (t) => {
+  for (const [options, message] of [
+    [{ scanCode: 1 }, /portals\.yml is broken/],
+    [{ pages: { [jobUrl(1)]: { code: 1, stdout: '{"error":"playwright not installed","code":"no_playwright"}' } } }, /playwright/],
+  ]) {
+    const { config, deps, calls, day } = dailySetup(t, options);
+    const result = await daily(config, deps);
+    assert.equal(result.send, true);
+    assert.match(result.subject, /failed/);
+    assert.match(result.text, message);
+    assert.equal(day().emailed, false); // taken over again once the claim expires
+    assert.equal(calls.claude, 0);
+    assert.equal(readRole(config, jobUrl(1)), null);
+    assert.equal(existsSync(join(config.spool, 'lock')), false);
+  }
+});
+
+test('a click waiting on the lock runs between two roles, never during git or scan', async (t) => {
+  const order = [];
+  let click;
+  const s = dailySetup(t, { rows: [historyRow(1), historyRow(2)], onClaude: async (link) => {
+    order.push(link);
+    if (link === jobUrl(2) && !click) {
+      click = withLock(s.config, { priority: 'c1' }, async () => { await sleep(50); order.push('click'); });
+    }
+  } });
+  const sh = s.deps.sh;
+  s.deps.sh = async (cmd, args, cwd) => {
+    if (cmd === 'git' || args[0] === 'scan.mjs') assert.ok(existsSync(join(s.config.spool, 'lock')));
+    if (args[0] === 'scan.mjs') order.push('scan');
+    return sh(cmd, args, cwd);
+  };
+  await daily(s.config, s.deps);
+  await click;
+  assert.deepEqual(order, ['scan', jobUrl(2), 'click', jobUrl(1)]);
 });

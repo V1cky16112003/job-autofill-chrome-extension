@@ -161,7 +161,7 @@ function retry(fn) {
 const remove = (path) => retry(() => rmSync(path, { force: true }));
 
 // Rename, so a reader never sees half a file.
-function replaceFile(path, text) {
+export function replaceFile(path, text) {
   writeFileSync(`${path}.tmp`, text);
   retry(() => renameSync(`${path}.tmp`, path));
 }
@@ -303,7 +303,7 @@ export function getStatus(config, id) {
 }
 
 // The data repo is shared between machines: pull before a job, commit and push after. Never forced.
-async function dataRepo(config, deps) {
+export async function dataRepo(config, deps) {
   const git = (...args) => deps.sh('git', args, config.dataDir);
   const must = async (...args) => {
     const { code, stdout } = await git(...args);
@@ -322,7 +322,9 @@ async function dataRepo(config, deps) {
   const commit = async () => {
     await check();
     await must('add', '-A');
-    if (await must('status', '--porcelain')) await must('commit', '-m', 'Pipeline update');
+    if (!await must('status', '--porcelain')) return false;
+    await must('commit', '-m', 'Pipeline update');
+    return true;
   };
   const rebase = async () => {
     await check();
@@ -334,6 +336,13 @@ async function dataRepo(config, deps) {
     }
   };
   return {
+    // False: the push was refused and the claim commit is undone, so the next pull cannot conflict on it.
+    async claim() {
+      const committed = await commit();
+      if (!remote || (await git('push')).code === 0) return true;
+      if (committed) await must('reset', '--keep', 'HEAD~1');
+      return false;
+    },
     async pull() {
       await check();
       if (!remote) return;
