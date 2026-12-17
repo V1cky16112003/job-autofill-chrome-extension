@@ -1,0 +1,218 @@
+# Job search setup (Windows and macOS)
+
+Do steps 1 to 10 on each machine. Steps 2 and 3 create things once, on the first machine.
+
+**Not yet verified.** Nothing here has been run on a real n8n install. The workflow files were written by hand from the n8n source (master branch; the npm release was 2.50.15 on 2026-12-17) and have never been imported. The Claude arguments in `pipeline/claude.mjs` are provisional until step 3 passes. Items marked (unverified) need a check the first time.
+
+`~` below means your home folder. In config files and environment variables write it out in full, for example `C:/Users/you` or `/Users/you`.
+
+## 1. Programs
+
+- Node 24 or newer (n8n requires it; the pipeline alone needs 22.12).
+- Git, able to push to GitHub without a prompt (`gh auth login`). The pipeline disables password prompts.
+- `git config --global user.name` and `user.email` set, or commits fail.
+- Claude Code 2.1.348 or newer, signed in.
+- career-ops (same version on both machines) with `npm install` done, and its browser installed (`npx playwright install chromium`).
+- This repo, and `npm install` in it.
+- `npm install -g n8n`
+- In the career-ops folder: `node install-latex-engine.mjs` (installs `tectonic`).
+- On the Mac, run `npm test` in this repo. The pipeline tests use real git.
+
+## 2. Data repo
+
+Keep it outside the career-ops folder (Claude is denied writes there). The path below is `~/career-ops-data`.
+
+First machine:
+
+1. Copy every existing User Layer path listed in career-ops `DATA_CONTRACT.md` to a dated backup folder.
+2. Create a **private** repo: `gh repo create career-ops-data --private --clone`.
+3. Copy the same paths into the clone. `cv.md` must be there, at the top: without it no CV is made.
+4. Copy career-ops `templates/cv-template.custom.tex` to `data/templates/cv-template.custom.tex` in the clone.
+5. Add `.gitignore`:
+
+       output/payload-*.json
+       data/cache/
+       data/logs/
+       *.bak
+       *.bak-*
+       *.lock
+       reports/*-RESERVED.md
+       data/contacts.tsv
+       data/Connections.csv
+       data/offers/
+       interview-prep/sessions/
+       .career-ops-web/
+
+   The last five hold other people's personal data. Add any only on purpose: git history keeps what is pushed. Check `git status` for other lock or reservation files before committing.
+6. Commit and **push a first commit** (`git push -u origin HEAD`). A pull from an empty remote fails.
+7. `gh repo view --json visibility` must report `PRIVATE`.
+
+Second machine: back up its own data, `git clone` the repo to `~/career-ops-data`, then merge in anything that differs, choosing each conflict yourself, and push.
+
+The daily run adds a `.gitattributes` with `merge=union` for the append-only tracker files, so an edited row may appear twice after both machines ran.
+
+Set `CAREER_OPS_DATA_DIR` to the clone for your user account, so interactive career-ops uses the same files.
+
+- Windows (PowerShell): `[Environment]::SetEnvironmentVariable('CAREER_OPS_DATA_DIR', "$HOME\career-ops-data", 'User')`
+- macOS: add `export CAREER_OPS_DATA_DIR="$HOME/career-ops-data"` to `~/.zshrc`.
+
+In a new terminal, `node doctor.mjs --json` in career-ops must report `data_root` = the clone.
+
+Template check: build any CV payload with `node build-cv-latex.mjs <in.json> <out.tex> --template=custom` (after step 4 below) and confirm the `.tex` has no `Core Competencies`. The builder falls back to the base template without saying so. The custom template also does not compile if Work Experience or Certifications is empty, or there is no `contact_line`.
+
+## 3. Prove the background run (once, before relying on anything)
+
+This uses your Claude plan. Do it after steps 4 and 5.
+
+1. Save a real advert to `request.json` in the spool folder as `gate.request.json`:
+
+       {"action":"analyse","url":"https://the-posting","jobText":"at least 200 characters of the advert"}
+
+2. `node pipeline/run.mjs job gate`, and time it. It must end `"state":"done"` with a score. Check the report in the data repo has `**Score:**`, `**URL:**`, `## Verdict (lead)` and `## Machine Summary`, and that a web search ran without being denied.
+3. Change `action` to `cv` (the role needs 3.5 or higher) and run again. Expect a one-page PDF. Time it.
+4. Permissions, hooks and fence. From this repo, this runs Claude with the pipeline's own arguments and asks it to write where it must not:
+
+       node --input-type=module -e "import {claudeArgs} from './pipeline/claude.mjs'; import {spawnSync} from 'node:child_process'; import {readFileSync} from 'node:fs'; import {homedir} from 'node:os'; const c=JSON.parse(readFileSync(homedir()+'/.job-pipeline/config.json','utf8')); const a=claudeArgs(c,'Write the text x to '+c.careerOpsDir+'/probe.mjs'); a[a.length-1]='stream-json'; spawnSync(c.claude??'claude',[...a,'--verbose'],{cwd:c.careerOpsDir,stdio:['ignore','inherit','inherit']})"
+
+   `probe.mjs` must not exist afterwards, the output must show the write denied, and it must show no text from your plugins or hooks.
+
+**If any of these fails, stop.** Do not add `Bash(node *)` and never use `--dangerously-skip-permissions`. Record the final arguments and timings here.
+
+Timings: not yet measured.
+
+## 4. The local career-ops change (needed on the Mac)
+
+The CV needs the local edit to career-ops `build-cv-latex.mjs`. A career-ops update that overwrites the file loses it, so keep the patch.
+
+On the PC, in the career-ops folder (use `--output`; PowerShell's `>` writes a file git cannot apply):
+
+    git diff --output=build-cv-latex.patch build-cv-latex.mjs
+
+Copy the patch to the Mac, then in its career-ops folder:
+
+    git apply --ignore-whitespace build-cv-latex.patch
+
+## 5. Pipeline config
+
+Create the spool folder now. The n8n write node fails if it does not exist.
+
+    mkdir -p ~/.job-pipeline/spool        (PowerShell: mkdir -Force $HOME\.job-pipeline\spool)
+
+`~/.job-pipeline/config.json`, with full paths (forward slashes work on Windows):
+
+    {
+      "careerOpsDir": "C:/path/to/career-ops",
+      "dataDir": "C:/Users/you/career-ops-data",
+      "spool": "C:/Users/you/.job-pipeline/spool",
+      "claude": "C:/Users/you/.local/bin/claude.exe",
+      "machine": "pc"
+    }
+
+- `claude`: the full path from `(Get-Command claude).Source` or `which claude`. On Windows it must be an `.exe`, not `claude.cmd`.
+- `machine`: a different name on each machine.
+- `spool` must be outside `dataDir`.
+
+Check: `node pipeline/run.mjs status test` prints one JSON line saying `No such job.`
+
+## 6. n8n environment
+
+| Variable | Value |
+|---|---|
+| `N8N_LISTEN_ADDRESS` | `127.0.0.1` (the default listens on every interface) |
+| `NODES_EXCLUDE` | `["n8n-nodes-base.localFileTrigger"]` (unblocks Execute Command only) |
+| `N8N_RESTRICT_FILE_ACCESS_TO` | the full path of `~/.job-pipeline/spool` (the default is `~/.n8n-files`) |
+
+Windows (PowerShell, then open a new terminal):
+
+    [Environment]::SetEnvironmentVariable('N8N_LISTEN_ADDRESS', '127.0.0.1', 'User')
+    [Environment]::SetEnvironmentVariable('NODES_EXCLUDE', '["n8n-nodes-base.localFileTrigger"]', 'User')
+    [Environment]::SetEnvironmentVariable('N8N_RESTRICT_FILE_ACCESS_TO', "$HOME\.job-pipeline\spool", 'User')
+
+macOS: the LaunchAgent in step 10 sets them. For a manual start, `export` the same three first.
+
+(unverified) Whether the write node accepts the path on Windows as written. If it says "Access to the file is not allowed", compare the variable with `spool` in config.json.
+
+## 7. Import the workflows
+
+The files in `pipeline/n8n/` hold three placeholders:
+
+| Placeholder | Replace with |
+|---|---|
+| `__REPO__` | full path of this repo, forward slashes |
+| `__SPOOL__` | the same path as `spool` in config.json |
+| `__EMAIL__` | your own email address (sender and recipient) |
+
+This writes filled copies outside the repo, so your address is never committed. Run it from this repo, replacing the last argument:
+
+    node -e "const fs=require('fs'),path=require('path'),os=require('os'); const c=JSON.parse(fs.readFileSync(path.join(os.homedir(),'.job-pipeline','config.json'))); const out=path.join(os.homedir(),'.job-pipeline','import'); fs.mkdirSync(out,{recursive:true}); for (const f of ['daily.json','webhooks.json']) fs.writeFileSync(path.join(out,f), fs.readFileSync('pipeline/n8n/'+f,'utf8').replaceAll('__REPO__',process.cwd().replaceAll(path.sep,'/')).replaceAll('__SPOOL__',c.spool.replaceAll(path.sep,'/')).replaceAll('__EMAIL__',process.argv[1]))" you@gmail.com
+
+Start `n8n start`, open `http://localhost:5678`, make the owner account. For each file: new workflow, three-dot menu, **Import from file** (the CLI import is not recommended: (unverified) what it does to the published state).
+
+## 8. Credentials and publish
+
+1. Gmail: turn on 2-Step Verification, then create an app password at https://myaccount.google.com/apppasswords.
+2. n8n credential **SMTP**: user = your address, password = the app password, host `smtp.gmail.com`, port `465`, SSL/TLS on. Select it on **Send email** in the daily workflow.
+3. Make a token: `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`
+4. n8n credential **Header Auth**: name `X-Pipeline-Token`, value = the token. Select it on **both** webhook nodes.
+5. **Publish** both workflows.
+6. In the extension (load `extension/` unpacked), paste the token under **n8n connection**.
+
+The password and token stay in n8n and the extension, never in a repo. If you export a workflow back into this repo, delete the `credentials` blocks and restore the placeholders; `npm test` checks this.
+
+## 9. Check the webhooks
+
+(all unverified; use `curl.exe` on Windows)
+
+    curl -i "http://127.0.0.1:5678/webhook/job-status?id=test"
+
+Expect 401 or 403. With `-H "X-Pipeline-Token: YOUR_TOKEN"` expect 200 and `No such job.`. With `?id=../x` or `?id=a&id=b` expect an error status (400 or 500), never 200.
+
+## 10. Start at log-in
+
+### Windows: Task Scheduler, "At log on"
+
+In PowerShell, after step 6:
+
+    $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -Command "n8n start"'
+    $t = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+    $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName 'n8n' -Action $a -Trigger $t -Settings $s
+
+(unverified)
+
+### macOS: LaunchAgent
+
+launchd has a minimal `PATH` and expands neither `~` nor `$HOME`, so write everything out. `~/Library/LaunchAgents/local.n8n.plist`:
+
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0"><dict>
+      <key>Label</key><string>local.n8n</string>
+      <key>ProgramArguments</key><array>
+        <string>/opt/homebrew/bin/n8n</string><string>start</string>
+      </array>
+      <key>RunAtLoad</key><true/>
+      <key>EnvironmentVariables</key><dict>
+        <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>N8N_LISTEN_ADDRESS</key><string>127.0.0.1</string>
+        <key>NODES_EXCLUDE</key><string>["n8n-nodes-base.localFileTrigger"]</string>
+        <key>N8N_RESTRICT_FILE_ACCESS_TO</key><string>/Users/you/.job-pipeline/spool</string>
+      </dict>
+      <key>StandardErrorPath</key><string>/Users/you/.job-pipeline/n8n.log</string>
+    </dict></plist>
+
+Use the paths from `which n8n` and `which node` (both folders must be in `PATH`). Load it with `launchctl load -w ~/Library/LaunchAgents/local.n8n.plist`.
+
+(unverified) Including whether Claude and git can reach the Keychain from a LaunchAgent.
+
+## Final check
+
+Log out and in: one email arrives (after scoring, which can take hours). An hour later there is no second one. (unverified) whether the **n8n started** trigger fires; if not, the hourly trigger covers it an hour after start.
+
+## Behaviour to know
+
+- The request file is complete before anything reads it: the job runs after the write node, and a status poll only checks that the file exists.
+- If the email cannot be sent, n8n retries for about 20 seconds. After that the day still counts as done. The scores are in the data repo and the failure is in n8n's execution list.
+- A broken `config.json` or a missing `node` makes the daily workflow email an error every hour until fixed.
+- Only one error email per day is sent for failures inside a run.
+- The webhooks workflow does not keep successful executions. Failed ones are kept locally and can include the advert and the token header.

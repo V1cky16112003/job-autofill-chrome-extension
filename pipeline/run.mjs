@@ -51,5 +51,7 @@ try {
   console.log(JSON.stringify(result ?? {}));
 } catch (err) {
   console.log(JSON.stringify({ id, state: 'failed', message: err.message }));
+  // n8n's Execute Command reports only stderr when a command fails.
+  console.error(err.message);
   process.exitCode = 1;
 }

@@ -186,6 +186,11 @@ test('LinkedIn: only the selected advert is read, never the whole page', () => {
   }
 });
 
+test('LinkedIn: the messaging overlay is not part of the advert', () => {
+  const body = `${advert}\nMessaging\nSomeone: see you tomorrow`;
+  assert.equal(linkedInAdvert({ selection: '', title: 't', body }), `t\n${advert}`);
+});
+
 test('Analyse on LinkedIn does not merge frames; elsewhere it does', async () => {
   for (const [url, expected] of [['https://www.linkedin.com/jobs/search/?currentJobId=1', `Tab\n${advert}`], ['https://notlinkedin.com/1', 'top\n\nframe']]) {
     const { deps, calls, show } = setup({}, { id: 'a1' }, done());
