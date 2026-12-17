@@ -1,5 +1,5 @@
 import { norm, resolve, checkAnswer, isConsent, matchEntries, wrongCountry } from './match.js';
-import { activeCv, resume, saveToken, submit, useMainCv } from './job.js';
+import { activeCv, analyseJob, cvNote, resume, saveToken, submit, useMainCv } from './job.js';
 
 const $ = (id) => document.getElementById(id);
 const status = (t) => ($('status').textContent = t);
@@ -64,7 +64,7 @@ async function write(fields, cv) {
   }
 }
 
-async function fillPage(retried = false) {
+async function fillPage(retried = false, note = '') {
   const data = await load();
   const cv = activeCv(data);
   if (!data.profile.email) {
@@ -108,12 +108,13 @@ async function fillPage(retried = false) {
   const ready = fields.filter((f) => f.values && !f.done);
   // CV first: some sites read it and fill boxes themselves.
   await write(ready.filter((f) => f.type === 'file'), cv);
+  note ||= cvNote(ready, cv); // kept across the retry, which sees the file as already there
   await write(ready.filter((f) => f.type !== 'file'), null);
 
   // A page that is still loading can swap its boxes or ignore us. Give it a moment, then start over once.
   if (!retried && ready.length && (ready.some((f) => f.gone) || ready.every((f) => !f.done))) {
     await new Promise((r) => setTimeout(r, 2000));
-    return fillPage(true);
+    return fillPage(true, note);
   }
 
   if (unknown.length && data.profile.useAi) {
@@ -132,7 +133,7 @@ async function fillPage(retried = false) {
   }
   for (const f of unknown) if (!f.done) f.reason ??= 'Needs your answer';
   show(fields);
-  status(`${fields.filter((f) => f.done).length} of ${fields.length} fields filled. ${steps ? 'Check them, press Save and Continue yourself, then press Fill again on the next step.' : 'Check them, then submit yourself.'}${problem}`);
+  status(`${fields.filter((f) => f.done).length} of ${fields.length} fields filled. ${steps ? 'Check them, press Save and Continue yourself, then press Fill again on the next step.' : 'Check them, then submit yourself.'}${note}${problem}`);
 }
 
 // ---- results ----
@@ -200,17 +201,13 @@ function showJob(v, job) {
   $('analyse').disabled = $('customise').disabled = v.busy;
 }
 
-$('analyse').onclick = async () => {
+$('analyse').onclick = () => {
   $('analyse').disabled = $('customise').disabled = true;
-  try {
-    const tab = await connect();
-    const texts = await run({ allFrames: true }, () => jobFill.jobText());
-    const jobText = texts.map((t) => t.result ?? '').join('\n\n').trim().slice(0, 30000);
-    await submit(n8n, { action: 'analyse', url: tab.url, jobText, label: tab.title || tab.url }, showJob);
-  } catch (e) {
-    $('jobStatus').textContent = e.message;
-    $('analyse').disabled = $('customise').disabled = false;
-  }
+  analyseJob(n8n, {
+    connect,
+    main: async () => (await run({ frameIds: [0] }, () => ({ selection: String(getSelection()), title: document.title, body: document.body.innerText })))[0].result,
+    frames: async () => (await run({ allFrames: true }, () => jobFill.jobText())).map((t) => t.result ?? ''),
+  }, showJob);
 };
 $('customise').onclick = () => submit(n8n, { action: 'cv', url: shown.url, jobText: shown.jobText, label: shown.label, role: shown.role }, showJob);
 

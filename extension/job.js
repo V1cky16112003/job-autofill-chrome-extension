@@ -3,10 +3,26 @@ const BASE = 'http://127.0.0.1:5678/webhook';
 export const CUT_OFF = 3.5; // the same cut-off as pipeline/job.mjs
 const MAX_MISSES = 12; // a minute of polls with no answer, or an id n8n does not know yet
 const MAX_QUEUED = 720; // an hour waiting to start: n8n never ran it
+const MIN_ADVERT = 200; // the same minimum as pipeline/job.mjs
+const MAX_TEXT = 30000;
+const STATES = ['queued', 'running', 'done', 'failed'];
 
 export const activeCv = ({ tailoredCv, cv }) => tailoredCv ?? cv;
 export const saveToken = (storage, token) => storage.set({ n8nToken: token.trim() });
 export const useMainCv = (storage) => storage.remove('tailoredCv');
+
+// A file Fill found already there may be any CV, so it is not named.
+export const cvNote = (fields, cv) => (fields.some((f) => f.type === 'file' && f.done && f.source !== 'already there') ? ` CV uploaded: ${cv.name}.` : '');
+
+// LinkedIn's search and collection pages list other jobs around the selected one; never send the whole page.
+export function linkedInAdvert({ selection, title, body }) {
+  if (selection.trim().length >= MIN_ADVERT) return selection.trim().slice(0, MAX_TEXT);
+  const from = body.search(/^[ \t]*About the job[ \t]*$/m);
+  // These headings start the sections about other jobs, after the selected advert.
+  const advert = from < 0 ? '' : body.slice(from).split(/^[ \t]*(?:Set alert for similar jobs|More jobs|Similar jobs|People also viewed|See more jobs like this|Looking for talent\?)[ \t]*$/m)[0].trim();
+  if (advert.length < MIN_ADVERT) throw new Error('Could not find the advert on this page. Select the advert text, then click Analyse job again.');
+  return `${title}\n${advert}`.slice(0, MAX_TEXT);
+}
 
 // `job` supplies what the status does not: a failed or waiting job has no role.
 export function view(status, job = {}) {
@@ -64,6 +80,11 @@ async function watch(deps, job, show) {
       report({ state: 'queued', message: e.message });
       continue;
     }
+    if (!STATES.includes(status?.state)) {
+      if (++misses >= MAX_MISSES) return report({ state: 'failed', message: 'n8n sent a reply with no job state.' });
+      report({ state: 'queued' });
+      continue;
+    }
     // Another window's panel may have started a newer job.
     const { job: latest } = await storage.get('job');
     if (latest && latest.id !== job.id) {
@@ -102,16 +123,34 @@ async function watch(deps, job, show) {
 export async function submit(deps, start, show) {
   const { action, url, jobText } = start;
   show(view({ state: 'queued' }, start), start);
-  let job;
+  let job = start;
   try {
     const { id } = await request(deps, 'job', { action, url, jobText });
     if (!id) throw new Error('n8n sent no job id.');
     job = { ...start, id };
     await deps.storage.set({ job });
+    await watch(deps, job, show);
   } catch (e) {
-    return show(view({ state: 'failed', message: e.message }, start), start);
+    // A throw must not leave the buttons disabled.
+    show(view({ state: 'failed', message: e.message }, job), job);
   }
-  await watch(deps, job, show);
+}
+
+// page = {connect, main, frames}: how the panel reads the open tab.
+export async function analyseJob(deps, page, show) {
+  let label = 'This page';
+  let start;
+  try {
+    const { url, title } = await page.connect();
+    label = title || url;
+    const linkedIn = /(^|\.)linkedin\.com$/.test(new URL(url).hostname);
+    const jobText = linkedIn ? linkedInAdvert(await page.main()) : (await page.frames()).join('\n\n').trim().slice(0, MAX_TEXT);
+    start = { action: 'analyse', url, jobText, label };
+  } catch (e) {
+    // No role, so the previous job's card goes.
+    return show(view({ state: 'failed', message: e.message }, { label }), { label });
+  }
+  await submit(deps, start, show);
 }
 
 export async function resume(deps, show) {
@@ -119,5 +158,5 @@ export async function resume(deps, show) {
   if (!job) return;
   if (job.last) return show(view(job.last, job), job);
   show(view({ state: 'queued', message: 'Checking…' }, job), job);
-  await watch(deps, job, show);
+  await watch(deps, job, show).catch((e) => show(view({ state: 'failed', message: e.message }, job), job));
 }

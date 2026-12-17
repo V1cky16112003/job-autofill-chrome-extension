@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { activeCv, resume, saveToken, submit, useMainCv, view } from '../extension/job.js';
+import { activeCv, analyseJob, cvNote, linkedInAdvert, resume, saveToken, submit, useMainCv, view } from '../extension/job.js';
 
 const MAIN = { name: 'main.pdf', base64: 'bWFpbg==' };
 const role = (over) => ({ status: 'scored', company: 'Acme', title: 'Analyst', score: 4.2, verdict: 'Good fit', gaps: ['dbt'], reason: '', ...over });
@@ -168,4 +168,69 @@ test('Fill uploads the tailored CV when there is one', async (t) => {
   await page.evaluate(() => jobFill.scan());
   await page.evaluate((cv) => jobFill.fill([{ id: 0, values: ['cv'] }], cv), activeCv({ cv: MAIN, tailoredCv: tailored }));
   assert.deepEqual(await page.evaluate(async () => [f.files[0].name, await f.files[0].text()]), [tailored.name, 'tailored']);
+});
+
+const advert = `About the job\n${'We need an analyst who knows SQL. '.repeat(10).trim()}`;
+const linkedIn = `Home\nJobs\nOther Role at Elsewhere\nAnother card\n${advert}\nSet alert for similar jobs\nMore jobs\nThird Role at Nowhere`;
+
+test('LinkedIn: only the selected advert is read, never the whole page', () => {
+  const text = linkedInAdvert({ selection: '', title: 'Analyst | Acme | LinkedIn', body: linkedIn });
+  assert.equal(text, `Analyst | Acme | LinkedIn\n${advert}`);
+
+  const selection = 'Selected advert text. '.repeat(10);
+  assert.equal(linkedInAdvert({ selection, title: 't', body: linkedIn }), selection.trim());
+  assert.equal(linkedInAdvert({ selection: 'a word', title: 't', body: linkedIn }), `t\n${advert}`);
+
+  for (const body of ['Jobs\nOther Role at Elsewhere\n'.repeat(50), 'Read About the job we offer. '.repeat(20), 'About the job\nShow more']) {
+    assert.throws(() => linkedInAdvert({ selection: '', title: 't', body }), /Select the advert text.*Analyse job again/);
+  }
+});
+
+test('Analyse on LinkedIn does not merge frames; elsewhere it does', async () => {
+  for (const [url, expected] of [['https://www.linkedin.com/jobs/search/?currentJobId=1', `Tab\n${advert}`], ['https://notlinkedin.com/1', 'top\n\nframe']]) {
+    const { deps, calls, show } = setup({}, { id: 'a1' }, done());
+    await analyseJob(deps, {
+      connect: async () => ({ url, title: 'Tab' }),
+      main: async () => ({ selection: '', title: 'Tab', body: linkedIn }),
+      frames: async () => ['top', 'frame'],
+    }, show);
+    assert.deepEqual(JSON.parse(calls[0].body), { action: 'analyse', url, jobText: expected });
+  }
+});
+
+test('a new Analyse that fails clears the previous card', async () => {
+  const { deps, calls, show, last } = setup({ job: { id: 'a1', action: 'analyse', url: 'https://x.test/1', role: role() } }, done());
+  await analyseJob(deps, {
+    connect: async () => ({ url: 'https://www.linkedin.com/jobs/collections/recommended/', title: 'Jobs' }),
+    main: async () => ({ selection: '', title: 'Jobs', body: 'a list of jobs' }),
+  }, show);
+  assert.equal(calls.length, 0);
+  assert.match(last().line, /^Jobs: .*Select the advert text/);
+  assert.equal(last().role, null);
+  assert.equal(last().showCustomise, false);
+  assert.equal(last().busy, false);
+});
+
+test('Fill names the CV it uploaded', () => {
+  assert.equal(cvNote([{ type: 'file', done: true, source: 'profile' }], tailored), ` CV uploaded: ${tailored.name}.`);
+  assert.equal(cvNote([{ type: 'file', done: true, source: 'already there' }, { type: 'file', done: false }, { type: 'text', done: true }], tailored), '');
+});
+
+test('a status with no known state is given up on', async () => {
+  for (const reply of [{}, null, { state: 'paused' }]) {
+    const { deps, show, last } = setup({ job: { id: 'a1', action: 'analyse', url: 'https://x.test/1' } }, reply);
+    await resume(deps, show);
+    assert.equal(last().busy, false);
+    assert.match(last().line, /no job state/);
+  }
+});
+
+test('a storage failure during Customise leaves the button usable', async () => {
+  const { deps, show, last } = setup({}, { id: 'c1' }, done({ id: 'c1', cv: tailored }));
+  const { set } = deps.storage;
+  deps.storage.set = async (values) => { if (values.tailoredCv) throw new Error('QUOTA_BYTES exceeded'); return set(values); };
+  await submit(deps, { action: 'cv', url: 'https://x.test/1', role: role() }, show);
+  assert.equal(last().busy, false);
+  assert.equal(last().showCustomise, true);
+  assert.match(last().line, /QUOTA_BYTES/);
 });
