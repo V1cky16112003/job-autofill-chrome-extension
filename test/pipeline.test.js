@@ -4,8 +4,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { roleKey, parseReport, readRole, writeRole } from '../pipeline/roles.mjs';
 import { claudeArgs, runClaude } from '../pipeline/claude.mjs';
@@ -442,4 +442,66 @@ test('a push rejected because the other machine pushed is pulled and pushed agai
   assert.equal((await runJob(config, deps, 'a1')).state, 'done');
   assert.equal(pushes, 2);
   assert.equal(calls.git.filter((c) => c === 'pull --rebase').length, 2);
+});
+
+test('waiters that find the same stale lock never run together', async (t) => {
+  const module = pathToFileURL(resolve(fileURLToPath(import.meta.url), '../../pipeline/job.mjs')).href;
+  const worker = `
+    import { rmSync, writeFileSync } from 'node:fs';
+    const { withLock } = await import(${JSON.stringify(module)});
+    const [spool, at] = process.argv.slice(1);
+    while (Date.now() < +at);
+    await withLock({ spool }, {}, async () => {
+      writeFileSync(spool + '/in', '', { flag: 'wx' });
+      await new Promise((r) => setTimeout(r, 30));
+      rmSync(spool + '/in');
+    });`;
+  const { config } = setup(t);
+  const pid = deadPid();
+  for (let trial = 0; trial < 15; trial++) {
+    writeFileSync(join(config.spool, 'lock'), String(pid));
+    const at = String(Date.now() + 250);
+    const codes = await Promise.all([1, 2, 3, 4].map(() => new Promise((done) => {
+      spawn(process.execPath, ['--input-type=module', '-e', worker, config.spool, at], { stdio: 'inherit' }).on('close', done);
+    })));
+    assert.deepEqual(codes, [0, 0, 0, 0], `trial ${trial}`);
+  }
+});
+
+test('release leaves a lock that is no longer ours', async (t) => {
+  const { config } = setup(t);
+  const lock = join(config.spool, 'lock');
+  await withLock(config, {}, async () => {
+    assert.match(readFileSync(lock, 'utf8'), new RegExp(`^${process.pid}:[0-9a-f-]{36}$`));
+    writeFileSync(lock, `${process.pid}:someone-else`);
+  });
+  assert.equal(readFileSync(lock, 'utf8'), `${process.pid}:someone-else`);
+});
+
+test('a waiting click puts back its removed priority file', async (t) => {
+  const { config } = setup(t);
+  const flag = join(config.spool, 'priority-c1');
+  let click;
+  await withLock(config, {}, async () => {
+    click = withLock(config, { priority: 'c1' }, async () => 'ran');
+    await sleep(50);
+    rmSync(flag);
+    await sleep(500);
+    assert.ok(existsSync(flag));
+  });
+  assert.equal(await click, 'ran');
+});
+
+test('a data repo left mid-merge, mid-rebase or unmerged fails the job and is left alone', async (t) => {
+  for (const [marker, status] of [['MERGE_HEAD'], ['rebase-merge'], ['rebase-apply'], [null, 'UU data/applications.md\n']]) {
+    const { config, deps, calls } = setup(t, { git: { ...remote, ...(status && { 'status --porcelain': { stdout: status } }) } });
+    mkdirSync(join(config.dataDir, '.git'));
+    if (marker) mkdirSync(join(config.dataDir, '.git', marker));
+    request(config, 'a1');
+    const result = await runJob(config, deps, 'a1');
+    assert.equal(result.state, 'failed', marker ?? status);
+    assert.match(result.message, /unfinished merge or rebase/);
+    assert.ok(!calls.git.some((c) => /^(add|commit|pull|push|rebase|merge)/.test(c)));
+    assert.equal(calls.claude, 0);
+  }
 });

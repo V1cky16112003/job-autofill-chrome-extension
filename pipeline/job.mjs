@@ -1,7 +1,8 @@
 // Analyse one role, run a queued job, hold the lock. The caller of analyse holds the lock.
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { uptime } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { keyFor, parseReport, readRole, writeRole } from './roles.mjs';
 
@@ -143,10 +144,26 @@ const jobId = (id) => {
   return id;
 };
 
+// Windows refuses these while another process has the file open or is deleting it.
+const BUSY = ['EPERM', 'EACCES', 'EBUSY'];
+
+function retry(fn) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return fn();
+    } catch (err) {
+      if (attempt >= 10 || !BUSY.includes(err.code)) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, attempt * 10);
+    }
+  }
+}
+
+const remove = (path) => retry(() => rmSync(path, { force: true }));
+
 // Rename, so a reader never sees half a file.
 function replaceFile(path, text) {
   writeFileSync(`${path}.tmp`, text);
-  renameSync(`${path}.tmp`, path);
+  retry(() => renameSync(`${path}.tmp`, path));
 }
 
 function alive(pid) {
@@ -162,7 +179,7 @@ function alive(pid) {
 // True if the lock's holder is gone. A lock from before the last boot is stale even if its pid was reused.
 function stale(path) {
   try {
-    const pid = Number(readFileSync(path, 'utf8'));
+    const pid = parseInt(readFileSync(path, 'utf8'), 10); // "pid:token"
     const { mtimeMs } = statSync(path);
     // No pid yet: someone is between creating and writing it.
     if (!pid) return Date.now() - mtimeMs > 10_000;
@@ -186,36 +203,65 @@ function waiting(spool) {
   });
 }
 
+// Only the holder of `lock.takeover` may delete someone else's lock, and only after checking it again.
+function takeOver(path) {
+  const guard = `${path}.takeover`;
+  try {
+    writeFileSync(guard, '', { flag: 'wx' });
+  } catch {
+    // The check below takes microseconds, so an old guard is from a killed process.
+    try {
+      if (Date.now() - statSync(guard).mtimeMs > 10_000) rmSync(guard, { force: true });
+    } catch { /* just released */ }
+    return;
+  }
+  try {
+    if (stale(path)) rmSync(path, { force: true });
+  } catch { /* still open elsewhere; try again */ } finally {
+    try { remove(guard); } catch { /* expires */ }
+  }
+}
+
 // One job at a time. fn(lock) may `await lock.yield()` to let a waiting click go first.
 export async function withLock(config, { priority } = {}, fn) {
   const path = join(config.spool, 'lock');
   const flag = priority && join(config.spool, `priority-${jobId(priority)}`);
-  let held = false;
+  const token = `${process.pid}:${randomUUID()}`;
+  // Keep the priority file fresh, and put it back if someone removed it.
+  const touch = () => {
+    try {
+      utimesSync(flag, new Date(), new Date());
+    } catch (err) {
+      if (err.code === 'ENOENT') replaceFile(flag, String(process.pid));
+      else if (!BUSY.includes(err.code)) throw err;
+    }
+  };
   const acquire = async () => {
     for (;;) {
       try {
-        writeFileSync(path, String(process.pid), { flag: 'wx' });
-        held = true;
+        writeFileSync(path, token, { flag: 'wx' });
         return;
       } catch (err) {
-        if (err.code !== 'EEXIST') throw err;
+        if (err.code !== 'EEXIST' && !(process.platform === 'win32' && BUSY.includes(err.code))) throw err;
       }
-      // shortcut: two waiters could both clear one stale lock in the same instant; use an OS lock if that ever happens.
-      if (stale(path)) rmSync(path, { force: true });
-      else await sleep(200);
-      if (flag) utimesSync(flag, new Date(), new Date());
+      if (stale(path)) takeOver(path);
+      await sleep(200);
+      if (flag) touch();
     }
   };
   const release = () => {
-    if (held) rmSync(path, { force: true });
-    held = false;
+    try {
+      if (retry(() => readFileSync(path, 'utf8')) === token) remove(path);
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+    }
   };
 
   mkdirSync(config.spool, { recursive: true });
   try {
     if (flag) replaceFile(flag, String(process.pid));
     await acquire();
-    if (flag) rmSync(flag, { force: true });
+    if (flag) remove(flag);
     return await fn({
       async yield() {
         if (!waiting(config.spool).length) return;
@@ -226,7 +272,7 @@ export async function withLock(config, { priority } = {}, fn) {
       },
     });
   } finally {
-    if (flag) rmSync(flag, { force: true });
+    if (flag) remove(flag);
     release();
   }
 }
@@ -265,11 +311,21 @@ async function dataRepo(config, deps) {
     return stdout.trim();
   };
   const remote = await must('remote');
+  // Never commit conflict markers, and never touch a merge or rebase this run did not start.
+  const check = async () => {
+    const gitDir = resolve(config.dataDir, (await must('rev-parse', '--git-dir')) || '.git');
+    if (['MERGE_HEAD', 'rebase-merge', 'rebase-apply'].some((name) => existsSync(join(gitDir, name)))
+      || /^(DD|AU|UD|UA|DU|AA|UU) /m.test(await must('status', '--porcelain'))) {
+      throw new Error('The data folder has an unfinished merge or rebase. Fix it with git, then run this again.');
+    }
+  };
   const commit = async () => {
+    await check();
     await must('add', '-A');
     if (await must('status', '--porcelain')) await must('commit', '-m', 'Pipeline update');
   };
   const rebase = async () => {
+    await check();
     try {
       await must('pull', '--rebase');
     } catch (err) {
@@ -279,6 +335,7 @@ async function dataRepo(config, deps) {
   };
   return {
     async pull() {
+      await check();
       if (!remote) return;
       await commit(); // leftovers of a failed run would block the rebase
       await rebase();

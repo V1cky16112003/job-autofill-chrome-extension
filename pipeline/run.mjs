@@ -40,12 +40,13 @@ try {
   delete process.env.CAREER_OPS_ROOT;
   // A credential prompt would hang a job that holds the lock.
   process.env.GIT_TERMINAL_PROMPT = '0';
+  process.env.GCM_INTERACTIVE = 'never';
   const deps = { sh, claude: (prompt) => runClaude(config, prompt), now: () => new Date() };
 
   let result;
   if (command === 'job') result = await runJob(config, deps, id);
   else if (command === 'status') result = getStatus(config, id);
-  else if (command === 'daily') result = await (await import('./daily.mjs')).runDaily(config, deps);
+  else if (command === 'daily') result = await (await import('./daily.mjs')).daily(config, deps);
   else throw new Error('Usage: run.mjs job <id> | status <id> | daily');
   console.log(JSON.stringify(result ?? {}));
 } catch (err) {
