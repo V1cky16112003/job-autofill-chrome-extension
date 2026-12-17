@@ -1,5 +1,5 @@
 // Analyse one role, run a queued job, hold the lock. The caller of analyse holds the lock.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -177,7 +177,9 @@ function waiting(spool) {
   return readdirSync(spool).filter((name) => {
     if (!/^priority-[a-z0-9-]{1,64}$/.test(name)) return false;
     try {
-      if (alive(Number(readFileSync(join(spool, name), 'utf8')))) return true;
+      // A waiting click touches its file on every poll, so an old one is left over even if its pid was reused.
+      const path = join(spool, name);
+      if (alive(Number(readFileSync(path, 'utf8'))) && Date.now() - statSync(path).mtimeMs < 10_000) return true;
       rmSync(join(spool, name), { force: true });
     } catch { /* just removed */ }
     return false;
@@ -201,6 +203,7 @@ export async function withLock(config, { priority } = {}, fn) {
       // shortcut: two waiters could both clear one stale lock in the same instant; use an OS lock if that ever happens.
       if (stale(path)) rmSync(path, { force: true });
       else await sleep(200);
+      if (flag) utimesSync(flag, new Date(), new Date());
     }
   };
   const release = () => {
@@ -266,20 +269,26 @@ async function dataRepo(config, deps) {
     await must('add', '-A');
     if (await must('status', '--porcelain')) await must('commit', '-m', 'Pipeline update');
   };
+  const rebase = async () => {
+    try {
+      await must('pull', '--rebase');
+    } catch (err) {
+      await git('rebase', '--abort');
+      throw err;
+    }
+  };
   return {
     async pull() {
       if (!remote) return;
       await commit(); // leftovers of a failed run would block the rebase
-      try {
-        await must('pull', '--rebase');
-      } catch (err) {
-        await git('rebase', '--abort');
-        throw err;
-      }
+      await rebase();
     },
     async push() {
       await commit();
-      if (remote) await must('push');
+      if (!remote || (await git('push')).code === 0) return;
+      // The other machine pushed during the run.
+      await rebase();
+      await must('push');
     },
   };
 }

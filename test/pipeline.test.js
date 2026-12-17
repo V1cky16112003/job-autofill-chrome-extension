@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
@@ -419,4 +419,27 @@ test('a hung Claude is killed and reported as a failure', async () => {
   const r = await runClaude({ careerOpsDir, dataDir: tmpdir(), claude: process.execPath }, '1', 1);
   assert.equal(r.code, 1);
   assert.match(r.stdout, /timed out/);
+});
+
+test('an old priority file is ignored even if its pid is alive', async (t) => {
+  const { config } = setup(t);
+  const left = join(config.spool, 'priority-old');
+  writeFileSync(left, String(process.pid));
+  utimesSync(left, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+  await withLock(config, {}, (lock) => lock.yield());
+  assert.equal(existsSync(left), false);
+});
+
+test('a push rejected because the other machine pushed is pulled and pushed again', async (t) => {
+  const { config, deps, calls } = setup(t, { git: remote });
+  const sh = deps.sh;
+  let pushes = 0;
+  deps.sh = async (cmd, args, cwd) => {
+    const result = await sh(cmd, args, cwd);
+    return args[0] === 'push' && ++pushes === 1 ? { code: 1, stdout: 'rejected' } : result;
+  };
+  request(config, 'a1');
+  assert.equal((await runJob(config, deps, 'a1')).state, 'done');
+  assert.equal(pushes, 2);
+  assert.equal(calls.git.filter((c) => c === 'pull --rebase').length, 2);
 });
