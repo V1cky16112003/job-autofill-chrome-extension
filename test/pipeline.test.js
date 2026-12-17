@@ -11,7 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { roleKey, parseReport, readRole, writeRole } from '../pipeline/roles.mjs';
 import { claudeArgs, runClaude } from '../pipeline/claude.mjs';
 import { analyse, ClaudeUnavailable, dataRepo, getStatus, makeCv, pageCount, runJob, withLock } from '../pipeline/job.mjs';
-import { daily } from '../pipeline/daily.mjs';
+import { daily, dailySent } from '../pipeline/daily.mjs';
 
 // The real career-ops url-key.mjs; only ever imported, never written to.
 const careerOpsDir = process.env.CAREER_OPS_DIR || resolve(fileURLToPath(import.meta.url), '../../../career-ops');
@@ -566,7 +566,9 @@ const minutesAgo = (m) => new Date(NOW - m * 60_000).toISOString();
 test('runs once a day across machines', async (t) => {
   const { config, deps, calls, day } = dailySetup(t);
   assert.equal((await daily(config, deps)).send, true);
-  assert.deepEqual([day().date, day().machine, day().emailed, day().picked], [TODAY, 'pc', true, [jobUrl(1)]]);
+  assert.deepEqual([day().date, day().machine, day().emailed, day().picked], [TODAY, 'pc', false, [jobUrl(1)]]);
+  await dailySent(config, deps);
+  assert.equal(day().emailed, true);
   assert.match(readFileSync(join(config.dataDir, '.gitattributes'), 'utf8'), /^data\/applications\.md merge=union$/m);
   assert.equal((await daily({ ...config, machine: 'mac' }, deps)).send, false);
   assert.equal(calls.claude, 1);
@@ -644,7 +646,7 @@ test('nothing qualifying still sends "nothing today"', async (t) => {
   const result = await daily(config, deps);
   assert.equal(result.send, true);
   assert.match(result.text, /nothing today/i);
-  assert.equal(day().emailed, true);
+  assert.equal(day().emailed, false);
 });
 
 test('Claude unavailable stops the batch, explains, marks no role failed', async (t) => {
@@ -767,6 +769,7 @@ test('one error email per day', async (t) => {
   let time = NOW.getTime();
   deps.now = () => new Date(time);
   assert.equal((await daily(config, deps)).send, true);
+  await dailySent(config, deps);
   time += 61 * 60_000;
   assert.deepEqual(await daily(config, deps), { send: false, subject: '', text: '' });
   time += 24 * 60 * 60_000;
@@ -777,6 +780,68 @@ test('no error email when today is already sent', async (t) => {
   const { config, deps, putDay } = dailySetup(t, { git: { ...remote, 'pull --rebase': { code: 1, stdout: 'offline' } } });
   putDay({ emailed: true });
   assert.deepEqual(await daily(config, deps), { send: false, subject: '', text: '' });
+});
+
+// A clock that can be moved, for the triggers that come after a send.
+function clocked(t, options) {
+  const s = dailySetup(t, options);
+  let time = NOW.getTime();
+  s.deps.now = () => new Date(time);
+  return { ...s, later: (minutes) => { time += minutes * 60_000; }, mac: { ...s.config, machine: 'mac', spool: `${s.config.spool}-mac` } };
+}
+const nothing = { send: false, subject: '', text: '' };
+
+test('an unconfirmed email is returned again without rescoring, until daily-sent', async (t) => {
+  const { config, deps, calls, day, later } = clocked(t);
+  const first = await daily(config, deps);
+  assert.equal(day().emailed, false);
+  // Triggers that queued behind the run must not send a second copy while the first is going out.
+  assert.deepEqual(await daily(config, deps), nothing);
+  later(6);
+  assert.deepEqual(await daily(config, deps), first);
+  later(60);
+  assert.deepEqual(await daily(config, deps), first);
+  assert.equal(calls.claude, 1);
+  assert.equal(calls.sh.filter((c) => c === 'scan.mjs').length, 1);
+  assert.deepEqual(await dailySent(config, deps), { sent: true });
+  assert.equal(day().emailed, true);
+  later(60);
+  assert.deepEqual(await daily(config, deps), nothing);
+  assert.deepEqual(await dailySent(config, deps), { sent: false });
+});
+
+test('the other machine leaves an unsent email alone while the claim is fresh, then sends the same one', async (t) => {
+  const { config, deps, calls, later, mac } = clocked(t);
+  const first = await daily(config, deps);
+  later(59);
+  assert.deepEqual(await daily(mac, deps), nothing);
+  // The resend renews the claim.
+  assert.deepEqual(await daily(config, deps), first);
+  later(59);
+  assert.deepEqual(await daily(mac, deps), nothing);
+  later(2);
+  assert.deepEqual(await daily(mac, deps), first);
+  assert.equal(calls.claude, 1);
+});
+
+test('an error email not confirmed as sent does not suppress the next one', async (t) => {
+  const { config, deps, later } = clocked(t, { scanCode: 1 });
+  assert.equal((await daily(config, deps)).send, true);
+  assert.deepEqual(await daily(config, deps), nothing);
+  later(61);
+  assert.equal((await daily(config, deps)).send, true);
+  await dailySent(config, deps);
+  later(61);
+  assert.deepEqual(await daily(config, deps), nothing);
+});
+
+test('a confirmed send is recorded even when the data repo cannot be pushed', async (t) => {
+  const { config, deps, day } = clocked(t);
+  await daily(config, deps);
+  const sh = deps.sh;
+  deps.sh = async (cmd, args, cwd) => (cmd === 'git' ? { code: 1, stdout: 'offline' } : sh(cmd, args, cwd));
+  await assert.rejects(dailySent(config, deps), /offline/);
+  assert.equal(day().emailed, true);
 });
 
 test('a headerless scan history is read with career-ops\' parser', async (t) => {

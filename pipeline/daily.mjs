@@ -1,5 +1,5 @@
 // The daily run: claim today, scan, score the new roles, write the email.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -9,6 +9,8 @@ import { keyFor, readRole, writeRole } from './roles.mjs';
 const LIMIT = 10;
 const CLAIM_MS = 60 * 60_000;
 const ATTEMPTS = 3;
+// How long n8n has to send and confirm before the same email is returned again.
+const SEND_MS = 5 * 60_000;
 // Both machines append to these.
 const UNION = ['data/applications.md', 'data/scan-history.tsv', 'data/pipeline.md', 'data/pdf-index.tsv',
   'data/scan-runs.tsv', 'data/portal-health.tsv']
@@ -40,6 +42,32 @@ function ensureFiles(config, today) {
   if (missing.length) writeFileSync(attributes, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`);
 }
 
+// The email handed to n8n and not yet confirmed by `daily-sent`. Local: only this machine sends it.
+const pendingPath = (config) => join(config.spool, 'pending-send');
+const errorPath = (config) => join(config.spool, 'error-email');
+
+function readPending(config) {
+  try {
+    return JSON.parse(read(pendingPath(config)) || 'null');
+  } catch {
+    return null;
+  }
+}
+
+function offer(config, deps, kind, date, result) {
+  mkdirSync(config.spool, { recursive: true });
+  replaceFile(pendingPath(config), JSON.stringify({ kind, date, at: deps.now().getTime() }));
+  return result;
+}
+
+// Triggers that queued on the lock during a run must not send a second copy.
+function inFlight(config, deps) {
+  const pending = readPending(config);
+  if (!pending) return false;
+  const age = deps.now().getTime() - pending.at;
+  return age >= 0 && age < SEND_MS;
+}
+
 // Today's claim, or null if the run is done or somebody is on it.
 async function claim(config, deps, repo, machine) {
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -47,14 +75,18 @@ async function claim(config, deps, repo, machine) {
     const now = deps.now();
     const today = localDate(now);
     const saved = readDay(config);
-    if (saved && !saved.emailed && now - Date.parse(saved.heartbeat) < CLAIM_MS) return null;
+    const unsent = saved && !saved.emailed;
+    // A fresh claim keeps others off, but not the machine whose own email is still unsent.
+    if (unsent && now - Date.parse(saved.heartbeat) < CLAIM_MS && !(saved.mail && saved.machine === machine)) return null;
     if (saved?.date === today && saved.emailed) return null;
     ensureFiles(config, today);
     // An unsent day's roles come along, whatever its date; a new date is scanned again.
     const day = {
       date: today, machine, heartbeat: now.toISOString(),
-      picked: saved && !saved.emailed ? saved.picked : [], emailed: false,
+      picked: unsent ? saved.picked : [], emailed: false,
       scanned: saved?.date === today ? saved.scanned : false,
+      // Written but never confirmed: send it again instead of rescoring. A new date builds a new one.
+      mail: unsent && saved.date === today ? saved.mail : undefined,
     };
     writeDay(config, day);
     if (await repo.claim()) return day;
@@ -136,6 +168,7 @@ async function run(config, deps, lock) {
   const repo = await dataRepo(config, deps);
   const day = await claim(config, deps, repo, machine);
   if (!day) return SKIP;
+  if (day.mail) return offer(config, deps, 'day', day.date, day.mail);
 
   // False if the other machine took over, e.g. while this one slept.
   const ours = async () => {
@@ -200,7 +233,7 @@ async function run(config, deps, lock) {
 
   if (!await ours()) return SKIP;
   const result = email(config, day, failed, stopped);
-  day.emailed = true;
+  day.mail = { ...result };
   beat();
   try {
     await repo.push();
@@ -208,29 +241,51 @@ async function run(config, deps, lock) {
     // The results are already here; send them and say the other machine does not know.
     result.text += `\n\nThe data repo could not be updated: ${err.message}`;
   }
-  return result;
+  return offer(config, deps, 'day', day.date, result);
 }
 
 // One error email per local day, and none once the day's results are sent. The hourly trigger would repeat it.
 function errorEmail(config, deps, err) {
   const today = localDate(deps.now());
-  const marker = join(config.spool, 'error-email');
   try {
+    if (inFlight(config, deps)) return SKIP;
     const day = readDay(config);
     if (day?.date === today && day.emailed) return SKIP;
   } catch { /* unreadable: report the error */ }
+  const result = { send: true, subject: 'Job search failed', text: `The daily run failed: ${err.message || err}` };
   try {
-    if (read(marker) === today) return SKIP;
-    mkdirSync(config.spool, { recursive: true });
-    writeFileSync(marker, today);
+    if (read(errorPath(config)) === today) return SKIP;
+    offer(config, deps, 'error', today);
   } catch { /* cannot remember it; better twice than never */ }
-  return { send: true, subject: 'Job search failed', text: `The daily run failed: ${err.message || err}` };
+  return result;
 }
 
 export async function daily(config, deps) {
   try {
-    return await withLock(config, {}, (lock) => run(config, deps, lock));
+    return await withLock(config, {}, (lock) => (inFlight(config, deps) ? SKIP : run(config, deps, lock)));
   } catch (err) {
     return errorEmail(config, deps, err);
   }
+}
+
+// n8n runs this only after Send email succeeded.
+export function dailySent(config, deps) {
+  return withLock(config, {}, async () => {
+    const pending = readPending(config);
+    if (!pending) return { sent: false };
+    rmSync(pendingPath(config), { force: true });
+    if (pending.kind === 'error') {
+      writeFileSync(errorPath(config), pending.date);
+      return { sent: true };
+    }
+    const day = readDay(config);
+    if (day?.date === pending.date && !day.emailed) {
+      day.emailed = true;
+      delete day.mail;
+      // Before any git call, so that being offline cannot send it twice.
+      writeDay(config, day);
+      await (await dataRepo(config, deps)).push();
+    }
+    return { sent: true };
+  });
 }

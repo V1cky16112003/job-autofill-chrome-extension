@@ -214,7 +214,8 @@ Log out and in: one email arrives (after scoring, which can take hours). An hour
 - If the emails stop, open n8n's **Executions** list. A broken SMTP login (for example the app password is revoked when you change your Google password) cannot be reported by email.
 - (unverified) n8n execution ids are job ids. If n8n ever reused one, for example after its database is reset, a panel reopening an old job could show a newer job's result.
 - The request file is complete before anything reads it: the job runs after the write node, and a status poll only checks that the file exists.
-- If the email cannot be sent, n8n retries for about 20 seconds. After that the day still counts as done. The scores are in the data repo and the failure is in n8n's execution list.
+- A day counts as done only after the email was sent (**Confirm sent** runs `run.mjs daily-sent`). Until then a later trigger sends the same email again without rescoring: this machine after 5 minutes, the other machine once the claim is an hour old. An error email is held back for the day only after it was sent too.
+- A rare double email is possible if the send succeeds but **Confirm sent** fails, or if the other machine cannot learn of it because the push failed.
 - A broken `config.json` or a missing `node` makes the daily workflow email an error every hour until fixed.
 - Only one error email per day is sent for failures inside a run.
 - The webhooks workflow does not keep successful executions. Failed ones are kept locally and can include the advert and the token header.

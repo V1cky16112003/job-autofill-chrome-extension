@@ -119,6 +119,19 @@
       "retryOnFail": true,
       "maxTries": 5,
       "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "command": "node \"__REPO__/pipeline/run.mjs\" daily-sent"
+      },
+      "id": "sent",
+      "name": "Confirm sent",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        100
+      ]
     }
   ],
   "connections": {
@@ -176,6 +189,17 @@
           }
         ],
         []
+      ]
+    },
+    "Send email": {
+      "main": [
+        [
+          {
+            "node": "Confirm sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     }
   },

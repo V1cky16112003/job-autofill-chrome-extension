@@ -17,6 +17,7 @@ test('commands are fixed apart from a job id', () => {
     `=${RUN} job {{ $execution.id }}`,
     `=${RUN} status {{ $json.query.id }}`,
     `${RUN} daily`,
+    `${RUN} daily-sent`,
   ]);
 });
 
@@ -58,6 +59,14 @@ test('SETUP.md uses the same spool folder for the workflow, config and n8n file 
   for (const part of ['__SPOOL__', '__REPO__', '__EMAIL__', '"spool"', 'N8N_RESTRICT_FILE_ACCESS_TO', '.job-pipeline/spool']) {
     assert.ok(setup.includes(part), part);
   }
+});
+
+test('the day is confirmed only after Send email succeeds', () => {
+  assert.deepEqual(before(daily, 'Confirm sent'), [['Send email', 0]]);
+  assert.equal(daily.nodes.find((n) => n.name === 'Confirm sent').parameters.command, `${RUN} daily-sent`);
+  const mail = daily.nodes.find((n) => n.name === 'Send email');
+  assert.equal(mail.onError, undefined); // a failed send stops the workflow here
+  assert.ok(!mail.continueOnFail);
 });
 
 test('the daily result is passed on, and any command failure becomes an email', () => {

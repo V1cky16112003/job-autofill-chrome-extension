@@ -1,4 +1,4 @@
-// CLI: node pipeline/run.mjs job <id> | status <id> | daily. Prints one JSON line.
+// CLI: node pipeline/run.mjs job <id> | status <id> | daily | daily-sent. Prints one JSON line.
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -47,7 +47,8 @@ try {
   if (command === 'job') result = await runJob(config, deps, id);
   else if (command === 'status') result = getStatus(config, id);
   else if (command === 'daily') result = await (await import('./daily.mjs')).daily(config, deps);
-  else throw new Error('Usage: run.mjs job <id> | status <id> | daily');
+  else if (command === 'daily-sent') result = await (await import('./daily.mjs')).dailySent(config, deps);
+  else throw new Error('Usage: run.mjs job <id> | status <id> | daily | daily-sent');
   console.log(JSON.stringify(result ?? {}));
 } catch (err) {
   console.log(JSON.stringify({ id, state: 'failed', message: err.message }));
