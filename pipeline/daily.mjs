@@ -3,10 +3,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { analyse, ClaudeUnavailable, dataRepo, replaceFile, withLock } from './job.mjs';
+import { analyse, ClaudeUnavailable, CUT_OFF, dataRepo, replaceFile, withLock } from './job.mjs';
 import { keyFor, readRole, writeRole } from './roles.mjs';
 
-const CUT_OFF = 3.5;
 const LIMIT = 10;
 const CLAIM_MS = 60 * 60_000;
 const ATTEMPTS = 3;
