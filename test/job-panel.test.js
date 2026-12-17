@@ -1,0 +1,168 @@
+// The job buttons' logic, with a fake n8n and fake storage. The side panel itself is not driven.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { chromium } from 'playwright';
+import { activeCv, resume, saveToken, submit, useMainCv, view } from '../extension/job.js';
+
+const MAIN = { name: 'main.pdf', base64: 'bWFpbg==' };
+const role = (over) => ({ status: 'scored', company: 'Acme', title: 'Analyst', score: 4.2, verdict: 'Good fit', gaps: ['dbt'], reason: '', ...over });
+const done = (over) => ({ id: 'a1', state: 'done', role: role(), message: '', cv: null, ...over });
+const tailored = { name: 'CV - Acme - Analyst.pdf', base64: 'dGFpbG9yZWQ=', pages: 1 };
+
+function fakeStorage(data) {
+  return {
+    data,
+    get: async (key) => (key in data ? { [key]: structuredClone(data[key]) } : {}),
+    set: async (values) => { Object.assign(data, structuredClone(values)); },
+    remove: async (key) => { delete data[key]; },
+  };
+}
+
+// Each reply is a status body, a number (HTTP error) or an Error (thrown, like n8n not running).
+function setup(data, ...replies) {
+  const calls = [];
+  const shown = [];
+  const deps = {
+    storage: fakeStorage({ n8nToken: 't0k', ...data }),
+    wait: async () => {},
+    fetch: async (url, init) => {
+      calls.push({ url, ...init });
+      assert.ok(calls.length < 100, 'polling never stopped');
+      const reply = replies.length > 1 ? replies.shift() : replies[0];
+      if (reply instanceof Error) throw reply;
+      // n8n's refusals are not JSON.
+      if (typeof reply === 'number') return { ok: false, status: reply, json: async () => { throw new SyntaxError('not JSON'); } };
+      return { ok: true, status: 200, json: async () => structuredClone(reply) };
+    },
+  };
+  return { deps, calls, shown, show: (v, job) => shown.push({ ...v, job }), last: () => shown.at(-1) };
+}
+
+test('below 3.5 shows the score and no Customise button', () => {
+  const low = view(done({ role: role({ score: 3.4 }) }));
+  assert.equal(low.showCustomise, false);
+  assert.equal(low.role.score, 3.4);
+  assert.equal(view(done({ role: role({ score: 3.5 }) })).showCustomise, true);
+
+  const skipped = view(done({ role: role({ status: 'skipped', company: '', title: '', score: null, reason: 'needs_confirmation: closed' }) }), { label: 'Data Analyst | Beta' });
+  assert.equal(skipped.showCustomise, false);
+  assert.equal(skipped.line, 'Data Analyst | Beta: Not scored: needs_confirmation: closed');
+});
+
+test('Customise stores the CV with its company, and the main CV is untouched', async () => {
+  const { deps, calls, show, last } = setup({ cv: MAIN }, { id: 'c1' }, done({ id: 'c1', cv: tailored }));
+  await submit(deps, { action: 'cv', url: 'https://x.test/job/1', jobText: 'the advert', label: 'Tab', role: role() }, show);
+  assert.equal(calls[0].url, 'http://127.0.0.1:5678/webhook/job');
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].headers['X-Pipeline-Token'], 't0k');
+  assert.deepEqual(JSON.parse(calls[0].body), { action: 'cv', url: 'https://x.test/job/1', jobText: 'the advert' });
+  assert.deepEqual(deps.storage.data.tailoredCv, { name: tailored.name, base64: tailored.base64, company: 'Acme', title: 'Analyst' });
+  assert.deepEqual(deps.storage.data.cv, MAIN);
+  assert.equal(activeCv(deps.storage.data).name, tailored.name);
+  assert.equal(last().busy, false);
+});
+
+test('Use my main CV removes only tailoredCv', async () => {
+  const data = { cv: MAIN, n8nToken: 't0k', profile: { email: 'a@b.test' }, tailoredCv: tailored, job: { id: 'c1', action: 'cv', url: 'https://x.test/1' } };
+  const { deps, show } = setup(data, done({ id: 'c1', cv: tailored }));
+  await resume(deps, show);
+  await useMainCv(deps.storage);
+  assert.deepEqual(Object.keys(deps.storage.data).sort(), ['cv', 'job', 'n8nToken', 'profile']);
+  assert.equal(activeCv(deps.storage.data).name, 'main.pdf');
+  // Reopening the panel shows the result again, without bringing the tailored CV back.
+  await resume(deps, show);
+  assert.equal(deps.storage.data.tailoredCv, undefined);
+});
+
+test('a stored job resumes polling', async () => {
+  const unknown = { id: 'a1', state: 'failed', role: null, message: 'No such job.', cv: null };
+  const { deps, calls, shown, show, last } = setup(
+    { job: { id: 'a1', action: 'analyse', url: 'https://x.test/1', jobText: 'ad', label: 'Tab' } },
+    unknown, new TypeError('fetch failed'), { id: 'a1', state: 'running', role: null, message: '', cv: null }, done(),
+  );
+  await resume(deps, show);
+  assert.equal(calls.length, 4);
+  assert.equal(calls[0].url, 'http://127.0.0.1:5678/webhook/job-status?id=a1');
+  assert.equal(calls[0].headers['X-Pipeline-Token'], 't0k');
+  assert.ok(shown.every((v) => !/No such job|failed/i.test(v.line)), shown.map((v) => v.line).join(' / '));
+  assert.equal(last().showCustomise, true);
+  assert.equal(last().job.role.company, 'Acme');
+  assert.equal(deps.storage.data.job.jobText, 'ad', 'kept for the CV request');
+
+  // An id that stays unknown is given up on.
+  const lost = setup({ job: { id: 'a2', action: 'analyse', url: 'https://x.test/2' } }, unknown);
+  await resume(lost.deps, lost.show);
+  assert.equal(lost.last().busy, false);
+  assert.match(lost.last().line, /does not know this job/);
+  assert.equal(lost.deps.storage.data.job, undefined);
+});
+
+test('a result is labelled with its own company after the tab changes', async () => {
+  const stored = { id: 'a1', action: 'analyse', url: 'https://x.test/1', label: 'Some other tab title' };
+  const { deps, show, last } = setup({ job: stored }, done());
+  await resume(deps, show);
+  assert.equal(last().line, 'Acme, Analyst: Analysed.');
+
+  // A failed CV run still names the role, and leaves the button to try again.
+  const failed = view({ state: 'failed', role: null, message: 'No LaTeX engine.' }, { action: 'cv', role: role() });
+  assert.equal(failed.line, 'Acme, Analyst: No LaTeX engine.');
+  assert.equal(failed.showCustomise, true);
+});
+
+test('a two-page CV shows the warning', () => {
+  assert.equal(view(done({ cv: { ...tailored, pages: 2 } })).warning, '2 pages, your rule is one');
+  assert.equal(view(done({ cv: tailored })).warning, '');
+});
+
+test('n8n not running says "Start n8n"; a wrong token says so', async () => {
+  const request = { action: 'analyse', url: 'https://x.test/1', jobText: 'ad', label: 'Tab' };
+  const down = setup({}, new TypeError('fetch failed'));
+  await submit(down.deps, request, down.show);
+  assert.match(down.last().line, /^Tab: Start n8n/);
+  assert.equal(down.last().busy, false);
+
+  for (const code of [401, 403]) {
+    const wrong = setup({}, code);
+    await submit(wrong.deps, request, wrong.show);
+    assert.match(wrong.last().line, /Wrong n8n token/);
+    assert.equal(wrong.calls.length, 1);
+  }
+
+  // n8n stopping during a job keeps the job, so reopening the panel picks it up.
+  const stopped = setup({ job: { id: 'a1', ...request } }, new TypeError('fetch failed'));
+  await resume(stopped.deps, stopped.show);
+  assert.match(stopped.last().line, /Start n8n/);
+  assert.equal(stopped.last().busy, false);
+  assert.equal(stopped.deps.storage.data.job.id, 'a1');
+
+  const none = setup({ n8nToken: '' }, done());
+  await submit(none.deps, request, none.show);
+  assert.match(none.last().line, /Paste your n8n token/);
+  assert.equal(none.calls.length, 0);
+});
+
+test('the token is not inside the stored profile', async () => {
+  const storage = fakeStorage({ profile: { email: 'a@b.test' } });
+  await saveToken(storage, ' s3cret ');
+  assert.equal(storage.data.n8nToken, 's3cret');
+  assert.deepEqual(storage.data.profile, { email: 'a@b.test' });
+  // The profile form saves every named field, and the profile is sent to the AI.
+  const html = readFileSync(path.resolve(import.meta.dirname, '../extension/panel.html'), 'utf8');
+  const input = html.match(/<input id="token"[^>]*>/)?.[0];
+  assert.ok(input, 'there is a token field');
+  assert.doesNotMatch(input, /\b(name|form)=/);
+  assert.ok(!html.match(/<form id="profile">[\s\S]*?<\/form>/)[0].includes(input));
+});
+
+test('Fill uploads the tailored CV when there is one', async (t) => {
+  const browser = await chromium.launch({ channel: 'chromium' });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<form><label for="f">Upload CV</label><input id="f" type="file"></form>');
+  await page.addScriptTag({ path: path.resolve(import.meta.dirname, '../extension/engine.js') });
+  await page.evaluate(() => jobFill.scan());
+  await page.evaluate((cv) => jobFill.fill([{ id: 0, values: ['cv'] }], cv), activeCv({ cv: MAIN, tailoredCv: tailored }));
+  assert.deepEqual(await page.evaluate(async () => [f.files[0].name, await f.files[0].text()]), [tailored.name, 'tailored']);
+});

@@ -30,6 +30,12 @@ Open questions can be drafted by Claude through a small backend on your computer
 
 Then tick **Draft open questions with Claude** in your profile. API use is billed to your Claude Console account.
 
+## Analyse job and Customise CV (optional)
+
+**Analyse job** reads the advert on the open page and scores it with career-ops. At 3.5 or higher, **Customise CV** makes a CV for that role. **Fill this page** then uses it until you press **Use my main CV**.
+
+Both buttons need n8n running on this computer with the webhooks workflow active. Paste the workflow's token once under **n8n connection**. The advert goes to Claude through career-ops.
+
 ## Rules it follows
 
 - It never submits, never ticks legal agreements and never replaces text already in a field.
@@ -44,6 +50,7 @@ Then tick **Draft open questions with Claude** in your profile. API use is bille
 | `extension/engine.js` | Reads and fills the form on the page |
 | `extension/match.js` | Decides where each answer comes from |
 | `extension/panel.js` | Side panel |
+| `extension/job.js` | Talks to n8n for the job buttons |
 | `server/server.js` | Local backend that calls Claude |
 
 ## Tests

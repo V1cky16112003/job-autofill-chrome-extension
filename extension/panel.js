@@ -1,8 +1,9 @@
 import { norm, resolve, checkAnswer, isConsent, matchEntries, wrongCountry } from './match.js';
+import { activeCv, resume, saveToken, submit, useMainCv } from './job.js';
 
 const $ = (id) => document.getElementById(id);
 const status = (t) => ($('status').textContent = t);
-const load = async () => ({ profile: {}, saved: {}, cv: null, ...(await chrome.storage.local.get(['profile', 'saved', 'cv'])) });
+const load = async () => ({ profile: {}, saved: {}, cv: null, ...(await chrome.storage.local.get(['profile', 'saved', 'cv', 'tailoredCv'])) });
 const make = (tag, props, ...kids) => {
   const el = Object.assign(document.createElement(tag), props);
   el.append(...kids);
@@ -21,9 +22,12 @@ async function connect() {
     throw new Error('I need permission for this site to fill its form.');
   tabId = tab.id;
   await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['engine.js'] });
+  return tab;
 }
 
-async function askAi(fields, { profile, cv }) {
+async function askAi(fields, data) {
+  const { profile } = data;
+  const cv = activeCv(data);
   // An embedded form has the questions; the page around it has the advert.
   const texts = await run({ frameIds: [...new Set([0, fields[0].frameId])] }, () => jobFill.jobText());
   const jobText = texts.map((t) => t.result ?? '').join('\n\n');
@@ -62,6 +66,7 @@ async function write(fields, cv) {
 
 async function fillPage(retried = false) {
   const data = await load();
+  const cv = activeCv(data);
   if (!data.profile.email) {
     $('setup').open = true;
     return status('Add your profile below first.');
@@ -95,14 +100,14 @@ async function fillPage(retried = false) {
     if (f.current) { f.done = true; f.source = 'already there'; continue; }
     const r = resolve(f, data.profile, data.saved);
     if (!r) unknown.push(f);
-    else if (f.type === 'file' && r.values && !data.cv) f.reason = 'Add your CV to your profile';
+    else if (f.type === 'file' && r.values && !cv) f.reason = 'Add your CV to your profile';
     else Object.assign(f, r);
   }
   fields = fields.filter((f) => !f.skip);
   status('Filling in your details…');
   const ready = fields.filter((f) => f.values && !f.done);
   // CV first: some sites read it and fill boxes themselves.
-  await write(ready.filter((f) => f.type === 'file'), data.cv);
+  await write(ready.filter((f) => f.type === 'file'), cv);
   await write(ready.filter((f) => f.type !== 'file'), null);
 
   // A page that is still loading can swap its boxes or ignore us. Give it a moment, then start over once.
@@ -179,6 +184,53 @@ async function showSaved() {
   );
 }
 
+// ---- this job ----
+const n8n = { fetch: (...a) => fetch(...a), storage: chrome.storage.local };
+let shown; // the job on screen, which need not be the current tab's
+function showJob(v, job) {
+  shown = job;
+  $('jobStatus').textContent = v.line;
+  const r = v.role;
+  $('role').replaceChildren(
+    ...(r ? [make('h2', {}, `${r.company}, ${r.title}`), make('p', {}, `Score ${r.score} of 5. ${r.verdict}`)] : []),
+    ...(r?.gaps.length ? [make('ul', {}, ...r.gaps.map((g) => make('li', {}, `Gap: ${g}`)))] : []),
+    ...(v.warning ? [make('p', {}, v.warning)] : []),
+  );
+  $('customise').hidden = !v.showCustomise;
+  $('analyse').disabled = $('customise').disabled = v.busy;
+}
+
+$('analyse').onclick = async () => {
+  $('analyse').disabled = $('customise').disabled = true;
+  try {
+    const tab = await connect();
+    const texts = await run({ allFrames: true }, () => jobFill.jobText());
+    const jobText = texts.map((t) => t.result ?? '').join('\n\n').trim().slice(0, 30000);
+    await submit(n8n, { action: 'analyse', url: tab.url, jobText, label: tab.title || tab.url }, showJob);
+  } catch (e) {
+    $('jobStatus').textContent = e.message;
+    $('analyse').disabled = $('customise').disabled = false;
+  }
+};
+$('customise').onclick = () => submit(n8n, { action: 'cv', url: shown.url, jobText: shown.jobText, label: shown.label, role: shown.role }, showJob);
+
+async function showCv() {
+  const { tailoredCv } = await load();
+  $('usingCv').hidden = !tailoredCv;
+  $('usingName').textContent = tailoredCv?.name ?? '';
+}
+chrome.storage.onChanged.addListener((changes) => changes.tailoredCv && showCv());
+$('openCv').onclick = async () => {
+  const { tailoredCv } = await load();
+  const bytes = Uint8Array.from(atob(tailoredCv.base64), (c) => c.charCodeAt(0));
+  chrome.tabs.create({ url: URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })) });
+};
+$('mainCv').onclick = () => useMainCv(chrome.storage.local);
+$('token').onchange = async (e) => {
+  await saveToken(chrome.storage.local, e.target.value);
+  $('jobStatus').textContent = 'Token saved.';
+};
+
 // ---- profile ----
 function addRow(list, values = {}) {
   const row = $(`${list}Row`).content.firstElementChild.cloneNode(true);
@@ -220,3 +272,6 @@ for (const list of ['jobs', 'education']) for (const row of profile[list] ?? [])
 if (cv) $('cvName').textContent = `Saved CV: ${cv.name}`;
 $('setup').open = !profile.email;
 showSaved();
+showCv();
+$('token').value = (await chrome.storage.local.get('n8nToken')).n8nToken ?? '';
+resume(n8n, showJob);
