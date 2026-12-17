@@ -144,7 +144,7 @@ The files in `pipeline/n8n/` hold three placeholders:
 
 This writes filled copies outside the repo, so your address is never committed. Run it from this repo, replacing the last argument:
 
-    node -e "const fs=require('fs'),path=require('path'),os=require('os'); const c=JSON.parse(fs.readFileSync(path.join(os.homedir(),'.job-pipeline','config.json'))); const out=path.join(os.homedir(),'.job-pipeline','import'); fs.mkdirSync(out,{recursive:true}); for (const f of ['daily.json','webhooks.json']) fs.writeFileSync(path.join(out,f), fs.readFileSync('pipeline/n8n/'+f,'utf8').replaceAll('__REPO__',process.cwd().replaceAll(path.sep,'/')).replaceAll('__SPOOL__',c.spool.replaceAll(path.sep,'/')).replaceAll('__EMAIL__',process.argv[1]))" you@gmail.com
+    node -e "const fs=require('fs'),path=require('path'),os=require('os'); const c=JSON.parse(fs.readFileSync(path.join(os.homedir(),'.job-pipeline','config.json'))); const out=path.join(os.homedir(),'.job-pipeline','import'); fs.mkdirSync(out,{recursive:true}); for (const f of ['daily.json','webhooks.json']) fs.writeFileSync(path.join(out,f), fs.readFileSync('pipeline/n8n/'+f,'utf8').replaceAll('__REPO__',process.cwd().replaceAll(path.sep,'/')).replaceAll('__SPOOL__',c.spool.replace(/^~/,os.homedir()).replaceAll(path.sep,'/')).replaceAll('__EMAIL__',process.argv[1]))" you@gmail.com
 
 Start `n8n start`, open `http://localhost:5678`, make the owner account. For each file: new workflow, three-dot menu, **Import from file** (the CLI import is not recommended: (unverified) what it does to the published state).
 
@@ -173,7 +173,7 @@ Expect 401 or 403. With `-H "X-Pipeline-Token: YOUR_TOKEN"` expect 200 and `No s
 
 In PowerShell, after step 6:
 
-    $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -Command "n8n start"'
+    $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -Command "n8n.cmd start"'
     $t = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
     $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskName 'n8n' -Action $a -Trigger $t -Settings $s
@@ -211,6 +211,8 @@ Log out and in: one email arrives (after scoring, which can take hours). An hour
 
 ## Behaviour to know
 
+- If the emails stop, open n8n's **Executions** list. A broken SMTP login (for example the app password is revoked when you change your Google password) cannot be reported by email.
+- (unverified) n8n execution ids are job ids. If n8n ever reused one, for example after its database is reset, a panel reopening an old job could show a newer job's result.
 - The request file is complete before anything reads it: the job runs after the write node, and a status poll only checks that the file exists.
 - If the email cannot be sent, n8n retries for about 20 seconds. After that the day still counts as done. The scores are in the data repo and the failure is in n8n's execution list.
 - A broken `config.json` or a missing `node` makes the daily workflow email an error every hour until fixed.
