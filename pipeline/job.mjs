@@ -12,6 +12,9 @@ export class ClaudeUnavailable extends Error {
 
 const UNAVAILABLE = /log[ -]?in|logged in|authenticat|usage(?!:)|rate.?limit|(hit your|session|weekly) (\w+ )?limit/i;
 
+// A fault in this machine's setup, not in the advert: every role would hit it.
+const setupError = (message) => Object.assign(new Error(message), { setup: true });
+
 const scored = (r) => Number.isFinite(r.score) && r.score >= 0 && r.score <= 5;
 
 // Newest first; reservation sentinels are not reports.
@@ -84,12 +87,12 @@ export async function analyse(config, deps, { url, jobText, retrySkipped = false
   const script = (...args) => deps.sh('node', args, config.careerOpsDir);
   const reserved = await script('reserve-report-num.mjs');
   const num = reserved.stdout.trim();
-  if (reserved.code !== 0 || !/^\d+$/.test(num)) throw new Error('Could not reserve a report number.');
+  if (reserved.code !== 0 || !/^\d+$/.test(num)) throw setupError('Could not reserve a report number.');
 
   let merged = false;
   const merge = async () => {
     const result = await script('merge-tracker.mjs');
-    if (result.code !== 0) throw new Error(`merge-tracker failed: ${result.stdout.trim().slice(0, 300)}`);
+    if (result.code !== 0) throw setupError(`merge-tracker failed: ${result.stdout.trim().slice(0, 300)}`);
     merged = true;
   };
 
@@ -126,7 +129,7 @@ export async function analyse(config, deps, { url, jobText, retrySkipped = false
   try {
     // The sentinel here proves the scripts and this process use the same data folder.
     if (!existsSync(join(config.dataDir, 'reports', `${num}-RESERVED.md`))) {
-      throw new Error('The report number was reserved outside dataDir. Set CAREER_OPS_DATA_DIR to it.');
+      throw setupError('The report number was reserved outside dataDir. Set CAREER_OPS_DATA_DIR to it.');
     }
     try {
       return await evaluate();

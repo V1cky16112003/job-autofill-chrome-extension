@@ -874,12 +874,39 @@ test('a claim lost during the scan is not written over', async (t) => {
     if (cmd === 'git') return sh(cmd, args, cwd);
     assert.equal(args[0], 'scan.mjs');
     git(mac, 'pull');
-    push(mac, { 'pipeline-state/day.json': claimed });
+    // Every scan also appends to these two.
+    const logs = ['data/scan-runs.tsv', 'data/portal-health.tsv'];
+    push(mac, { 'pipeline-state/day.json': claimed, ...Object.fromEntries(logs.map((name) => [name, 'mac\n'])) });
+    for (const name of logs) put(pc, name, 'pc\n');
     // A new role, so that day.json would be rewritten.
     put(pc, 'data/scan-history.tsv', `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\n${historyRow(1)}\n`);
     return { code: 0, stdout: '' };
   } };
   assert.deepEqual(await daily(config, deps), { send: false, subject: '', text: '' });
   assert.equal(readFileSync(join(pc, 'pipeline-state', 'day.json'), 'utf8'), claimed);
+  for (const name of ['data/scan-runs.tsv', 'data/portal-health.tsv']) assert.equal(readFileSync(join(pc, name), 'utf8'), 'mac\npc\n', name);
   assert.equal(git(pc, 'status', '-sb').stdout.trim(), '## main...origin/main');
 });
+
+for (const [name, options, message] of [
+  ['a merge-tracker failure', { merge: 1 }, /merge-tracker failed/],
+  ['a report reserved outside dataDir', { sentinel: false }, /outside dataDir/],
+  ['a report number that cannot be reserved', { num: 'oops' }, /reserve a report number/],
+]) {
+  test(`${name} stops the batch and is no strike against the role`, async (t) => {
+    const { config, deps, calls } = dailySetup(t, { rows: [historyRow(1), historyRow(2)], ...options });
+    let result;
+    for (let n = 0; n < 4; n++) {
+      deps.now = () => new Date(NOW.getTime() + n * 24 * 60 * 60_000);
+      result = await daily(config, deps);
+    }
+    assert.match(result.subject, /stopped: setup/);
+    assert.match(result.text, message);
+    assert.ok(calls.claude <= 4, `${calls.claude}`); // one try a day, then the batch stops
+    for (const n of [1, 2]) assert.equal(readRole(config, jobUrl(n)), null);
+    assert.equal(existsSync(join(config.dataDir, 'pipeline-state', 'attempts')), false);
+  });
+}
+
+test('a missing Playwright browser is a setup fault, not a strike', (t) => errorEmail(t,
+  { pages: { [jobUrl(1)]: { code: 1, stdout: "browserType.launch: Executable doesn't exist at C:/ms-playwright/chrome.exe" } } }, /Executable doesn't exist/));

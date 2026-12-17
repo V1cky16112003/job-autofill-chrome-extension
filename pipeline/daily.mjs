@@ -11,7 +11,8 @@ const LIMIT = 10;
 const CLAIM_MS = 60 * 60_000;
 const ATTEMPTS = 3;
 // Both machines append to these.
-const UNION = ['data/applications.md', 'data/scan-history.tsv', 'data/pipeline.md', 'data/pdf-index.tsv']
+const UNION = ['data/applications.md', 'data/scan-history.tsv', 'data/pipeline.md', 'data/pdf-index.tsv',
+  'data/scan-runs.tsv', 'data/portal-health.tsv']
   .map((file) => `${file} merge=union`);
 const SKIP = { send: false, subject: '', text: '' };
 
@@ -107,7 +108,9 @@ async function score(config, deps, url) {
   // Split on newlines only: an advert may contain U+2028, which a multiline regex treats as one.
   try { page = JSON.parse(stdout.split(/\r?\n/).findLast((line) => line.startsWith('{'))); } catch { /* crashed without its JSON */ }
   // A setup fault would otherwise mark every role skipped for good.
-  if (page?.code === 'no_playwright') throw Object.assign(new Error(page.error), { fatal: true });
+  if (page?.code === 'no_playwright' || (!page && /Executable doesn't exist|ERR_MODULE_NOT_FOUND/.test(stdout))) {
+    throw Object.assign(new Error(page?.error ?? stdout.trim().slice(0, 300)), { fatal: true });
+  }
   if (!page) throw new Error(`browser-extract failed: ${stdout.trim().slice(-300)}`);
   if (code === 0 && typeof page.text === 'string' && page.text.length >= 200) {
     await analyse(config, deps, { url, jobText: page.text });
@@ -121,10 +124,10 @@ function email(config, day, failed, stopped) {
     .filter(({ role }) => role?.status === 'scored' && role.score >= CUT_OFF)
     .sort((a, b) => b.role.score - a.role.score);
   const parts = good.map(({ url, role }) => `${role.score}/5  ${role.company} — ${role.title}\n${role.verdict}\n${url}`);
-  if (stopped) parts.unshift(`The run stopped early because Claude is unavailable. Unscored roles wait for the next run.\n${stopped}`);
+  if (stopped) parts.unshift(`The run stopped early because ${stopped.why}. Unscored roles wait for the next run.\n${stopped.message}`);
   if (failed.length) parts.push(`Could not score:\n${failed.join('\n')}`);
   if (!good.length && !stopped) parts.unshift(`Nothing today: no new role scored ${CUT_OFF} or higher.`);
-  const subject = stopped ? 'Job search stopped: Claude unavailable'
+  const subject = stopped ? `Job search stopped: ${stopped.subject}`
     : good.length ? `Job search: ${good.length} role${good.length > 1 ? 's' : ''} scored ${CUT_OFF}+` : 'Job search: nothing today';
   return { send: true, subject, text: parts.join('\n\n') };
 }
@@ -162,7 +165,7 @@ async function run(config, deps, lock) {
 
   const rows = new Map((await history(config)).map((r) => [r.url, r]));
   const failed = [];
-  let stopped = '';
+  let stopped = null;
   for (const url of day.picked) {
     if (readRole(config, url)) continue;
     if (await lock.yield()) {
@@ -177,7 +180,11 @@ async function run(config, deps, lock) {
     } catch (err) {
       if (err.fatal) throw err;
       if (err instanceof ClaudeUnavailable) {
-        stopped = err.message;
+        stopped = { subject: 'Claude unavailable', why: 'Claude is unavailable', message: err.message };
+        break;
+      }
+      if (err.setup) {
+        stopped = { subject: 'setup problem', why: 'this machine is not set up correctly', message: err.message };
         break;
       }
       const row = rows.get(url);
