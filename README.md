@@ -2,7 +2,7 @@
 
 A Chrome extension that fills job application forms from your profile. You check the form and press Submit yourself.
 
-Supported: Greenhouse, Lever and Ashby. Other sites use a generic scanner, and Chrome asks for permission per site.
+Supported: Greenhouse, Lever, Ashby and Workday. Other sites use a generic scanner, and Chrome asks for permission per site.
 
 ## Set up
 
@@ -11,6 +11,13 @@ Supported: Greenhouse, Lever and Ashby. Other sites use a generic scanner, and C
 3. Open an application form and press **Fill this page**.
 
 This works without AI. Anything it cannot answer is listed under "Needs you"; answers you give there are remembered for that exact question.
+
+### Workday
+
+Sign in or create the account yourself, choose **Apply Manually**, and press Fill on each step. Press **Save and Continue** yourself.
+Fill in your work history, education and skills in **My profile**: "My Experience" comes from there. Skills must match Workday's own names, such as "Microsoft Excel".
+
+Workday support follows published notes and a mock page. It has not been run on a signed-in application yet.
 
 ## AI drafts (optional)
 
@@ -22,6 +29,12 @@ Open questions can be drafted by Claude through a small backend on your computer
     npm run server
 
 Then tick **Draft open questions with Claude** in your profile. API use is billed to your Claude Console account.
+
+## Analyse job and Customise CV (optional)
+
+**Analyse job** reads the advert on the open page and scores it with career-ops. At 3.5 or higher, **Customise CV** makes a CV for that role. **Fill this page** then uses it until you press **Use my main CV**.
+
+Both buttons need n8n running on this computer with the webhooks workflow active. Paste the workflow's token once under **n8n connection**. The advert goes to Claude through career-ops.
 
 ## Rules it follows
 
@@ -37,6 +50,7 @@ Then tick **Draft open questions with Claude** in your profile. API use is bille
 | `extension/engine.js` | Reads and fills the form on the page |
 | `extension/match.js` | Decides where each answer comes from |
 | `extension/panel.js` | Side panel |
+| `extension/job.js` | Talks to n8n for the job buttons |
 | `server/server.js` | Local backend that calls Claude |
 
 ## Tests
@@ -49,4 +63,4 @@ The live test uses made-up details and blocks every request that could send data
 
 ## Before going public
 
-Add user accounts and limits to the backend, a privacy policy, and Workday support.
+Add user accounts and limits to the backend and a privacy policy.

@@ -1,8 +1,9 @@
-import { norm, resolve, checkAnswer, isConsent } from './match.js';
+import { norm, resolve, checkAnswer, isConsent, matchEntries, wrongCountry } from './match.js';
+import { activeCv, analyseJob, cvNote, resume, saveToken, submit, useCustomCv, useMainCv } from './job.js';
 
 const $ = (id) => document.getElementById(id);
 const status = (t) => ($('status').textContent = t);
-const load = async () => ({ profile: {}, saved: {}, cv: null, ...(await chrome.storage.local.get(['profile', 'saved', 'cv'])) });
+const load = async () => ({ profile: {}, saved: {}, cv: null, ...(await chrome.storage.local.get(['profile', 'saved', 'cv', 'tailoredCv'])) });
 const make = (tag, props, ...kids) => {
   const el = Object.assign(document.createElement(tag), props);
   el.append(...kids);
@@ -13,17 +14,20 @@ const make = (tag, props, ...kids) => {
 let tabId;
 const run = (target, func, ...args) => chrome.scripting.executeScript({ target: { tabId, ...target }, func, args });
 
+const activeTab = async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+
 async function connect() {
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const tab = await activeTab();
   if (!/^https:/.test(tab?.url ?? '')) throw new Error('Open a job application page first.');
   const origins = [`${new URL(tab.url).origin}/*`];
   if (!(await chrome.permissions.contains({ origins })) && !(await chrome.permissions.request({ origins })))
     throw new Error('I need permission for this site to fill its form.');
   tabId = tab.id;
   await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['engine.js'] });
+  return tab;
 }
 
-async function askAi(fields, { profile, cv }) {
+async function askAi(fields, profile, cv) {
   // An embedded form has the questions; the page around it has the advert.
   const texts = await run({ frameIds: [...new Set([0, fields[0].frameId])] }, () => jobFill.jobText());
   const jobText = texts.map((t) => t.result ?? '').join('\n\n');
@@ -54,12 +58,13 @@ async function write(fields, cv) {
     for (const f of here) {
       f.done = result?.[f.id] === true;
       f.gone = result?.[f.id] === null;
-      if (!f.done) f.reason = `Could not enter: ${f.values.join(', ')}`;
+      // A list that took some entries answers with the ones it did not have.
+      if (!f.done) f.reason = `Could not enter: ${(Array.isArray(result?.[f.id]) ? result[f.id] : f.values).join(', ')}`;
     }
   }
 }
 
-async function fillPage(retried = false) {
+async function fillPage(retried = false, note = '') {
   const data = await load();
   if (!data.profile.email) {
     $('setup').open = true;
@@ -67,40 +72,54 @@ async function fillPage(retried = false) {
   }
   $('results').replaceChildren();
   status('Reading the form…');
-  await connect();
+  const cv = activeCv(data, (await connect()).url);
   // A company page often embeds the real form. Then ignore the page's own search and newsletter boxes.
   const all = await run({ allFrames: true }, () => globalThis.jobFill?.known);
   const known = all.filter((f) => f.result);
   const frameIds = (known.length ? known : all.filter((f) => f.result === false)).map((f) => f.frameId);
-  const frames = await run({ frameIds }, () => jobFill.scan());
-  const fields = frames.flatMap(({ frameId, result }) => (result ?? []).map((f) => ({ ...f, frameId })));
+  const ask = async (func) => (await run({ frameIds }, func)).some((f) => f.result);
+  if (await ask(() => jobFill.signIn())) return status('Sign in or create your account on this page first. Then press Fill on each step.');
+  const scan = async () => (await run({ frameIds }, () => jobFill.scan())).flatMap(({ frameId, result }) => (result ?? []).map((f) => ({ ...f, frameId })));
+  const steps = await ask(() => jobFill.steps);
+  let problem = '';
+  let fields = await scan();
+  const more = steps ? Object.entries(matchEntries(fields, data.profile)) : [];
+  if (more.length) {
+    for (const [kind, count] of more) await run({ frameIds }, (k, n) => jobFill.addEntries(k, n), kind, count);
+    fields = await scan();
+    const left = Object.entries(matchEntries(fields, data.profile)).filter(([kind]) => fields.some((f) => kind !== 'webAddress' && f.key && ['skills', 'jobTitle', 'schoolName'].includes(f.key)));
+    if (left.length) problem = ` Could not add ${left.map(([kind, n]) => `${n} ${kind === 'education' ? 'school' : 'job'}${n > 1 ? 's' : ''}`).join(' and ')}: press Add on the page, then Fill again.`;
+  }
   if (!fields.length) return status('No form found here. If the page has an Apply button, press it first, then try again.');
 
   const unknown = [];
   for (const f of fields) {
+    const other = f.current && wrongCountry(f, data.profile);
+    if (other) { f.reason = `The page says ${f.current}, your profile says ${other}. Change it there if it is wrong`; continue; }
     if (f.current) { f.done = true; f.source = 'already there'; continue; }
     const r = resolve(f, data.profile, data.saved);
     if (!r) unknown.push(f);
-    else if (f.type === 'file' && r.values && !data.cv) f.reason = 'Add your CV to your profile';
+    else if (f.type === 'file' && r.values && !cv) f.reason = 'Add your CV to your profile';
     else Object.assign(f, r);
   }
+  fields = fields.filter((f) => !f.skip);
   status('Filling in your details…');
   const ready = fields.filter((f) => f.values && !f.done);
   // CV first: some sites read it and fill boxes themselves.
-  await write(ready.filter((f) => f.type === 'file'), data.cv);
+  await write(ready.filter((f) => f.type === 'file'), cv);
+  note ||= cvNote(ready, cv); // kept across the retry, which sees the file as already there
   await write(ready.filter((f) => f.type !== 'file'), null);
 
   // A page that is still loading can swap its boxes or ignore us. Give it a moment, then start over once.
   if (!retried && ready.length && (ready.some((f) => f.gone) || ready.every((f) => !f.done))) {
     await new Promise((r) => setTimeout(r, 2000));
-    return fillPage(true);
+    return fillPage(true, note);
   }
 
-  let problem = '';
   if (unknown.length && data.profile.useAi) {
     status(`Drafting ${unknown.length} answers with Claude…`);
     try {
-      const answers = await askAi(unknown, data);
+      const answers = await askAi(unknown, data.profile, cv);
       for (const f of unknown) {
         const values = checkAnswer(f, answers.get(f));
         if (values.length) Object.assign(f, { values, source: 'Claude draft' });
@@ -108,16 +127,16 @@ async function fillPage(retried = false) {
       }
       await write(unknown.filter((f) => f.values), null);
     } catch (e) {
-      problem = ` ${e.message}`;
+      problem += ` ${e.message}`;
     }
   }
   for (const f of unknown) if (!f.done) f.reason ??= 'Needs your answer';
   show(fields);
-  status(`${fields.filter((f) => f.done).length} of ${fields.length} fields filled. Check them, then submit yourself.${problem}`);
+  status(`${fields.filter((f) => f.done).length} of ${fields.length} fields filled. ${steps ? 'Check them, press Save and Continue yourself, then press Fill again on the next step.' : 'Check them, then submit yourself.'}${note}${problem}`);
 }
 
 // ---- results ----
-const jump = (f) => make('button', { className: 'jump', type: 'button', onclick: () => run({ frameIds: [f.frameId] }, (id) => jobFill.focus(id), f.id) }, f.label || 'Unlabelled field');
+const jump = (f) => make('button', { className: 'jump', type: 'button', onclick: () => run({ frameIds: [f.frameId] }, (id) => jobFill.focus(id), f.id) }, [f.label || 'Unlabelled field', f.item?.title ?? f.item?.school].filter(Boolean).join(' · '));
 
 function answerForm(f) {
   const listed = f.options.length > 0 && !f.multiple;
@@ -142,7 +161,7 @@ function answerForm(f) {
 function show(fields) {
   const missed = fields.filter((f) => !f.done).sort((a, b) => b.required - a.required);
   const done = fields.filter((f) => f.done);
-  const canAnswer = (f) => f.type !== 'file' && !f.multiple && f.label && !isConsent(f);
+  const canAnswer = (f) => f.type !== 'file' && !f.multiple && !f.entry && f.type !== 'date' && f.label && !isConsent(f);
   const section = (title, list, row) => (list.length ? [make('h2', {}, `${title} (${list.length})`), make('ul', {}, ...list.map((f) => make('li', {}, ...row(f))))] : []);
   $('results').replaceChildren(
     ...section('Needs you', missed, (f) => [jump(f), make('small', {}, `${f.required ? 'Required. ' : ''}${f.reason}`), ...(canAnswer(f) ? [answerForm(f)] : [])]),
@@ -165,7 +184,67 @@ async function showSaved() {
   );
 }
 
+// ---- this job ----
+const n8n = { fetch: (...a) => fetch(...a), storage: chrome.storage.local };
+let shown; // the job on screen, which need not be the current tab's
+function showJob(v, job) {
+  shown = job;
+  $('jobStatus').textContent = v.line;
+  const r = v.role;
+  $('role').replaceChildren(
+    ...(r ? [make('h2', {}, `${r.company}, ${r.title}`), make('p', {}, `Score ${r.score} of 5. ${r.verdict}`)] : []),
+    ...(r?.gaps.length ? [make('ul', {}, ...r.gaps.map((g) => make('li', {}, `Gap: ${g}`)))] : []),
+    ...(v.warning ? [make('p', {}, v.warning)] : []),
+  );
+  $('customise').hidden = !v.showCustomise;
+  $('analyse').disabled = $('customise').disabled = v.busy;
+}
+
+$('analyse').onclick = () => {
+  $('analyse').disabled = $('customise').disabled = true;
+  analyseJob(n8n, {
+    connect,
+    main: async () => (await run({ frameIds: [0] }, () => ({ selection: String(getSelection()), title: document.title, body: document.body.innerText })))[0].result,
+    frames: async () => (await run({ allFrames: true }, () => jobFill.jobText())).map((t) => t.result ?? ''),
+  }, showJob);
+};
+$('customise').onclick = () => submit(n8n, { action: 'cv', url: shown.url, jobText: shown.jobText, label: shown.label, role: shown.role }, showJob);
+
+async function showCv() {
+  const data = await load();
+  const { tailoredCv, cv } = data;
+  const custom = !!tailoredCv && activeCv(data, (await activeTab())?.url) === tailoredCv;
+  $('usingCv').hidden = !tailoredCv;
+  $('usingName').textContent = custom ? tailoredCv.name : cv ? `${cv.name} (your main CV)` : 'none saved';
+  $('openCv').hidden = $('mainCv').hidden = !custom;
+  $('customCv').hidden = custom;
+  $('customCv').textContent = `Use the custom CV for ${tailoredCv?.company || 'the analysed job'}`;
+}
+chrome.storage.onChanged.addListener((changes) => (changes.tailoredCv || changes.cv) && showCv());
+chrome.tabs.onActivated.addListener(() => showCv());
+chrome.tabs.onUpdated.addListener((id, changes) => changes.url && showCv());
+$('customCv').onclick = async () => useCustomCv(chrome.storage.local, (await activeTab())?.url);
+$('openCv').onclick = async () => {
+  const { tailoredCv } = await load();
+  const bytes = Uint8Array.from(atob(tailoredCv.base64), (c) => c.charCodeAt(0));
+  chrome.tabs.create({ url: URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })) });
+};
+$('mainCv').onclick = () => useMainCv(chrome.storage.local);
+$('token').onchange = async (e) => {
+  await saveToken(chrome.storage.local, e.target.value);
+  $('jobStatus').textContent = 'Token saved.';
+};
+
 // ---- profile ----
+function addRow(list, values = {}) {
+  const row = $(`${list}Row`).content.firstElementChild.cloneNode(true);
+  for (const i of row.querySelectorAll('[data-key]')) i.type === 'checkbox' ? (i.checked = !!values[i.dataset.key]) : (i.value = values[i.dataset.key] ?? '');
+  row.querySelector('button').onclick = () => row.remove();
+  $(list).append(row);
+  return row;
+}
+for (const list of ['jobs', 'education']) $(`${list}Add`).onclick = () => addRow(list).querySelector('input').focus();
+
 $('fill').onclick = async () => {
   $('fill').disabled = true;
   try { await fillPage(); } catch (e) { status(e.message); }
@@ -176,6 +255,8 @@ $('profile').onsubmit = async (e) => {
   e.preventDefault();
   const form = e.target;
   const profile = Object.fromEntries([...form.elements].filter((i) => i.name).map((i) => [i.name, i.type === 'checkbox' ? i.checked : i.value.trim()]));
+  for (const list of ['jobs', 'education'])
+    profile[list] = [...$(list).children].map((row) => Object.fromEntries([...row.querySelectorAll('[data-key]')].map((i) => [i.dataset.key, i.type === 'checkbox' ? i.checked : i.value.trim()])));
   const update = { profile };
   const file = $('cv').files[0];
   if (file) {
@@ -191,6 +272,10 @@ $('profile').onsubmit = async (e) => {
 
 const { profile, cv } = await load();
 for (const i of $('profile').elements) if (i.name in profile) i.type === 'checkbox' ? (i.checked = profile[i.name]) : (i.value = profile[i.name]);
+for (const list of ['jobs', 'education']) for (const row of profile[list] ?? []) addRow(list, row);
 if (cv) $('cvName').textContent = `Saved CV: ${cv.name}`;
 $('setup').open = !profile.email;
 showSaved();
+showCv();
+$('token').value = (await chrome.storage.local.get('n8nToken')).n8nToken ?? '';
+resume(n8n, showJob);

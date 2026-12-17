@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve, checkAnswer, norm } from '../extension/match.js';
+import { matchEntries, wrongCountry } from '../extension/match.js';
 import { createServer, askClaude } from '../server/server.js';
 
 const profile = { firstName: 'Test', lastName: 'Person', email: 't@example.com', phone: '+44 7700 900123', linkedin: 'https://l' };
@@ -63,4 +64,31 @@ test('a lone tick box or an "I agree" list is never answered for you', () => {
   const box = { label: 'Yes', type: 'checkbox', options: ['Yes'], multiple: true };
   const list = { label: 'Candidate notice', type: 'combo', options: ['I acknowledge', 'No'] };
   for (const f of [box, list]) assert.match(resolve(f, {}, { yes: ['Yes'], 'candidate notice': ['I acknowledge'] }).reason, /Agreement/);
+});
+
+test('Workday entries pair by name when the page is already filled, by order when it is blank', () => {
+  const jobs = [{ title: 'Analyst', company: 'Beta' }, { title: 'Intern', company: 'Alpha' }, { title: 'Tutor', company: 'Gamma' }];
+  const panel = (n, company) => ['companyName', 'jobTitle', 'location'].map((key) => ({ entry: { kind: 'workExperience', n }, key, label: key, current: key === 'companyName' ? company : '' }));
+  const fields = [...panel('5', 'Alpha'), ...panel('6', 'Someone Else'), ...panel('7', '')];
+  assert.deepEqual(matchEntries(fields, { jobs }), { workExperience: 1 });
+  assert.deepEqual([0, 3, 6].map((i) => fields[i].item?.company), ['Alpha', undefined, 'Beta']);
+  assert.match(resolve(fields[4], {}, {}).reason, /Does not match/);
+});
+
+test('Workday box names: phone loses its country code, a signature page is left alone, a wrong country is reported', () => {
+  const p = { firstName: 'A', lastName: 'B', phone: '+44 7700 900123', country: 'United Kingdom', location: 'Leeds, United Kingdom' };
+  const r = (key, extra) => resolve({ label: 'x', type: 'text', options: [], key, ...extra }, p, {});
+  assert.deepEqual(r('phoneNumber').values, ['7700 900123']);
+  assert.match(resolve({ label: 'x', type: 'text', options: [], key: 'phoneNumber' }, { phone: '+447700900123' }, {}).reason, /space/);
+  assert.deepEqual(r('city').values, ['Leeds']);
+  assert.match(r('name', { label: 'Name', private: true }).reason, /Personal/);
+  assert.equal(wrongCountry({ key: 'country', current: 'United States of America' }, p), 'United Kingdom');
+  assert.equal(wrongCountry({ key: 'countryPhoneCode', current: 'United Kingdom (+44)' }, p), '');
+});
+
+test('Workday wording: cellular phones and degrees without an apostrophe', () => {
+  const entry = { entry: { kind: 'education', n: '1' }, key: 'degree', item: { degree: "Bachelor's Degree" } };
+  assert.deepEqual(resolve({ ...entry, options: ['Bachelors', 'Masters', 'PhD'] }, {}, {}).values, ['Bachelors']);
+  assert.deepEqual(resolve({ ...entry, options: ['Bachelor of Arts', 'Bachelor of Science'] }, {}, {}).values, ["Bachelor's Degree"], 'two fit, so it does not guess');
+  assert.deepEqual(resolve({ label: 'Phone Device Type', key: 'phoneType', options: ['Home', 'Home Cellular'] }, { phone: '+44 1' }, {}).values, ['Home Cellular']);
 });
