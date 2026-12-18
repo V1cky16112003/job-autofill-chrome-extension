@@ -1,5 +1,5 @@
 import { norm, resolve, checkAnswer, isConsent, matchEntries, wrongCountry } from './match.js';
-import { activeCv, analyseJob, CUT_OFF, cvNote, jobFor, newestCv, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv } from './job.js';
+import { activeCv, analyseJob, CUT_OFF, customiseJob, cvNote, jobFor, newestCv, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv } from './job.js';
 
 const $ = (id) => document.getElementById(id);
 const status = (t) => ($('status').textContent = t);
@@ -188,7 +188,7 @@ async function showSaved() {
 const n8n = { fetch: (...a) => fetch(...a), storage: chrome.storage.local };
 let here; // the active tab's link
 let shown; // the job on screen: always this tab's
-const fresh = { line: 'Open a job posting, then analyse it.', role: null, showCustomise: false, busy: false, warning: '' };
+const fresh = { line: 'Open a job posting, then analyse it or customise your CV for it.', role: null, showCustomise: true, busy: false, warning: '' };
 // Each link keeps its own job: another link's updates wait until its tab is shown.
 function showJob(v, job) {
   if (job?.url && !jobFor({ [job.url]: job }, here)) return;
@@ -210,6 +210,7 @@ function showJob(v, job) {
   $('customise').hidden = !v.showCustomise || v.busy;
   $('analyse').hidden = v.busy;
   $('stop').hidden = $('progress').hidden = !v.busy;
+  $('pasteBox').hidden = v.busy;
   $('analyse').disabled = $('customise').disabled = v.busy;
   if (!v.busy) $('stop').disabled = false;
 }
@@ -227,7 +228,13 @@ $('analyse').onclick = () => {
     frames: async () => (await run({ allFrames: true }, () => jobFill.jobText())).map((t) => t.result ?? ''),
   }, showJob);
 };
-$('customise').onclick = () => submit(n8n, { action: 'cv', url: shown.url, jobText: shown.jobText, label: shown.label, role: shown.role }, showJob);
+$('customise').onclick = () => {
+  $('analyse').disabled = $('customise').disabled = true;
+  const pasted = $('pasted').value;
+  $('pasted').value = '';
+  $('pasteBox').open = false;
+  customiseJob(n8n, { connect }, showJob, pasted);
+};
 
 async function showCv() {
   const data = await load();

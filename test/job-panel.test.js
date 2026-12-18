@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { activeCv, analyseJob, cvNote, linkedInAdvert, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv, view } from '../extension/job.js';
+import { activeCv, analyseJob, customiseJob, cvNote, linkedInAdvert, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv, view } from '../extension/job.js';
 
 const MAIN = { name: 'main.pdf', base64: 'bWFpbg==' };
 const role = (over) => ({ status: 'scored', company: 'Acme', title: 'Analyst', score: 4.2, verdict: 'Good fit', gaps: ['dbt'], reason: '', ...over });
@@ -42,13 +42,13 @@ function setup(data, ...replies) {
   return { deps, calls, shown, show: (v, job) => shown.push({ ...v, job }), last: () => shown.at(-1) };
 }
 
-test('any scored role shows Customise, whatever the score; a skipped one does not', () => {
+test('Customise shows for any role, scored, skipped or not analysed', () => {
   const low = view(done({ role: role({ score: 1.2 }) }));
   assert.equal(low.showCustomise, true);
   assert.equal(low.role.score, 1.2);
 
   const skipped = view(done({ role: role({ status: 'skipped', company: '', title: '', score: null, reason: 'needs_confirmation: closed' }) }), { label: 'Data Analyst | Beta' });
-  assert.equal(skipped.showCustomise, false);
+  assert.equal(skipped.showCustomise, true);
   assert.equal(skipped.line, 'Data Analyst | Beta: Not scored: needs_confirmation: closed');
 });
 
@@ -242,7 +242,7 @@ test('a new Analyse that fails clears the previous card', async () => {
   assert.equal(calls.length, 0);
   assert.match(last().line, /^Jobs: .*Select the advert text/);
   assert.equal(last().role, null);
-  assert.equal(last().showCustomise, false);
+  assert.equal(last().showCustomise, true);
   assert.equal(last().busy, false);
 });
 
@@ -301,4 +301,14 @@ test('Stop posts a stop request with the token', async () => {
   await stopJobs(deps);
   assert.deepEqual([calls[0].url, calls[0].method, calls[0].headers['X-Pipeline-Token'], JSON.parse(calls[0].body)],
     ['http://127.0.0.1:5678/webhook/job', 'POST', 't0k', { action: 'stop' }]);
+});
+
+test('Customise CV runs on a link never analysed, sending only the pasted description', async () => {
+  const { deps, calls, show } = setup({}, { id: 'c1' }, done({ id: 'c1', role: role({ status: 'unscored', score: null }), cv: tailored }));
+  await customiseJob(deps, { connect: async () => ({ url: 'https://x.test/new', title: 'New job' }) }, show, '  the pasted advert ');
+  assert.deepEqual(JSON.parse(calls[0].body), { action: 'cv', url: 'https://x.test/new', jobText: 'the pasted advert' });
+  assert.equal(deps.storage.data.jobs['https://x.test/new'].cv.name, tailored.name);
+  const plain = setup({}, { id: 'c2' }, done({ id: 'c2' }));
+  await customiseJob(plain.deps, { connect: async () => ({ url: 'https://x.test/a', title: 'A' }) }, plain.show);
+  assert.equal(JSON.parse(plain.calls[0].body).jobText, '');
 });

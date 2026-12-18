@@ -83,7 +83,8 @@ export function view(status, job = {}) {
   return {
     line: `${name}: ${text}`,
     role: scored ? role : null,
-    showCustomise: scored,
+    // A CV needs no analysis: career-ops reads the link, or the description the user pastes.
+    showCustomise: true,
     busy: status.state === 'queued' || status.state === 'running',
     warning: status.cv?.pages > 1 ? `${status.cv.pages} pages, your rule is one` : '',
   };
@@ -190,6 +191,22 @@ export async function analyseJob(deps, page, show) {
     start = { action: 'analyse', url, jobText, label };
   } catch (e) {
     // No role, so the previous job's card goes.
+    return show(view({ state: 'failed', message: e.message }, { label }), { label });
+  }
+  await submit(deps, start, show);
+}
+
+// Customise CV on the open tab, analysed or not. `pasted` is a job description for a link career-ops cannot read.
+export async function customiseJob(deps, page, show, pasted = '') {
+  let label = 'This page';
+  let start;
+  try {
+    const { url, title } = await page.connect();
+    label = title || url;
+    const { jobs } = await deps.storage.get('jobs');
+    const own = jobs?.[url];
+    start = { action: 'cv', url, jobText: pasted.trim().slice(0, MAX_TEXT), label: own?.label || label, role: own?.role };
+  } catch (e) {
     return show(view({ state: 'failed', message: e.message }, { label }), { label });
   }
   await submit(deps, start, show);

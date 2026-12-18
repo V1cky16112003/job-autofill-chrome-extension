@@ -304,12 +304,12 @@ test('every failure ends in a failed status with a message, and frees the lock',
   request(config, 'cv', { action: 'cv' });
   request(config, 'odd', { action: 'delete' });
   request(config, 'boom');
-  for (const [id, message] of [['bad', /request/], ['missing', /request/], ['cv', /CV/], ['odd', /action/], ['boom', /crashed/]]) {
+  for (const [id, message] of [['bad', /request/], ['missing', /request/], ['cv', /crashed/], ['odd', /action/], ['boom', /crashed/]]) {
     await runJob(config, deps, id);
     assert.equal(statusFile(config, id).state, 'failed', id);
     assert.match(statusFile(config, id).message, message);
   }
-  assert.equal(calls.claude, 1);
+  assert.equal(calls.claude, 2); // the CV job runs without an analysis
   assert.equal(existsSync(join(config.spool, 'lock')), false);
 });
 
@@ -952,14 +952,22 @@ function cvSetup(t, { score = 3.9, made = { '007-acme-cv-vignesh-2026-01-05.pdf'
   return { ...s, key, fakeOps };
 }
 
-test('a CV needs a scored role, whatever its score', async (t) => {
+test('a CV needs no analysis; a pasted description goes to career-ops pdf with the link', async (t) => {
   const low = cvSetup(t, { score: 1.2 });
   assert.ok((await makeCv(low.config, low.deps, url)).cv);
-  low.calls.claude = 0;
-  await assert.rejects(makeCv(low.config, low.deps, 'https://acme.example/jobs/none'), /CV/);
-  writeRole(low.config, { key: low.key, url, status: 'skipped', score: null });
-  await assert.rejects(makeCv(low.config, low.deps, url), /CV/);
-  assert.equal(low.calls.claude + low.calls.sh.length, 0);
+
+  const none = 'https://acme.example/jobs/none';
+  const fresh = cvSetup(t, { made: { 'cv-x.pdf': 'data' } });
+  const role = await makeCv(fresh.config, fresh.deps, none, { jobText: '  We need an AI engineer.  ' });
+  assert.deepEqual([role.status, role.score, role.cv.name], ['unscored', null, 'cv-x.pdf']);
+  const jd = join(fresh.config.dataDir, 'jds', `${roleKey(none, urlKey)}.md`);
+  assert.equal(fresh.calls.prompt, `/career-ops pdf ${none}
+
+The job description, pasted by the user, is in ${jd}.`);
+  assert.equal(readFileSync(jd, 'utf8'), 'We need an AI engineer.');
+  // Analysing later keeps the CV.
+  fresh.put('009-acme-2026-01-05.md', report(none, '4.0/5'));
+  assert.equal((await analyse(fresh.config, fresh.deps, { url: none })).cv.name, 'cv-x.pdf');
 });
 
 test('a CV runs career-ops pdf, and its PDF is copied to career-ops/output', async (t) => {

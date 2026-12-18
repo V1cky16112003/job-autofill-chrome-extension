@@ -59,6 +59,10 @@ h1 { margin: 0; font: 600 17px/1.2 var(--display); }
 .act { padding: 10px; border: 0; background: var(--act); color: var(--on-act); font-weight: 600; }
 .act.gold { background: var(--gold); color: var(--on-gold); }
 .stop { padding: 10px; border: 1.5px solid var(--stop); background: transparent; color: var(--stop); font-weight: 600; }
+.paste { border: 0; margin-top: 10px; padding-top: 0; }
+.paste summary { font: 600 13px/1.4 var(--text); color: var(--act); }
+.paste label { display: block; margin: 6px 0 4px; color: var(--muted); font-size: 12.5px; }
+.paste textarea { width: 100%; resize: vertical; }
 .using { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); overflow-wrap: anywhere; }
 .using strong { color: var(--ink); font-weight: 600; }
 .link { border: 0; padding: 0 0 0 6px; background: none; color: var(--act); font-weight: 600; }

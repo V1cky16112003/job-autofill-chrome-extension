@@ -73,7 +73,8 @@ function reportFor(config, key, url) {
   for (const name of reportNames(config)) {
     const report = readReport(config, name);
     if (/^https?:/i.test(report.url) && scored(report) && keyFor(config, report.url) === key) {
-      const role = scoredRole(key, url, name, report);
+      // A CV made before the analysis stays with the role.
+      const role = { ...scoredRole(key, url, name, report), cv: readRole(config, url)?.cv ?? null };
       writeRole(config, role);
       return role;
     }
@@ -131,18 +132,29 @@ function madePdf(dirs, since, skip, report) {
 }
 
 // Runs career-ops' own pdf mode, exactly as the user does by hand, then keeps a copy in career-ops/output.
-export async function makeCv(config, deps, url) {
+// No analysis needed. `jobText` is a description the user pasted, for a link career-ops cannot read.
+export async function makeCv(config, deps, url, { jobText } = {}) {
   checkUrl(url);
-  const role = readRole(config, url);
-  if (role?.status !== 'scored') throw new Error('No CV: Analyse this posting first.');
   const key = keyFor(config, url);
   const pdf = cvPdf(config, key);
-  if (role.cv && existsSync(pdf)) return role;
+  const saved = readRole(config, url);
+  const pasted = typeof jobText === 'string' && jobText.trim() ? jobText.trim() : '';
+  if (saved?.cv && existsSync(pdf) && !pasted) return saved;
 
   // A second early: file times on some disks are rounded.
   const since = Date.now() - 1000;
   const shared = join(config.careerOpsDir, 'output');
-  const text = await askClaude(deps, `/career-ops pdf ${url}`);
+  let prompt = `/career-ops pdf ${url}`;
+  if (pasted) {
+    const jd = join(config.dataDir, 'jds', `${key}.md`);
+    mkdirSync(join(jd, '..'), { recursive: true });
+    writeFileSync(jd, pasted);
+    prompt += `\n\nThe job description, pasted by the user, is in ${jd}.`;
+  }
+  const text = await askClaude(deps, prompt);
+  // pdf mode may have scored the role on the way; its report number names the PDF.
+  const role = (saved?.status === 'scored' ? saved : reportFor(config, key, url)) ?? saved
+    ?? { key, url, status: 'unscored', company: '', title: '', score: null, verdict: '', gaps: [], report: null, reason: '', cv: null };
   const made = madePdf([join(config.dataDir, 'output'), shared], since, pdf, role.report?.match(/^reports\/(\d+)-/)?.[1]);
   if (!made) throw new Error(`career-ops made no PDF: ${text.trim().slice(0, 300)}`);
   const bytes = readFileSync(made);
@@ -151,7 +163,7 @@ export async function makeCv(config, deps, url) {
   if (resolve(made, '..') !== resolve(shared)) copyFileSync(made, join(shared, basename(made)));
   copyFileSync(made, pdf);
 
-  const name = `CV - ${role.company} - ${role.title}`.replace(/[\\/:*?"<>|]/g, '') + '.pdf';
+  const name = role.company ? `CV - ${role.company} - ${role.title}`.replace(/[\\/:*?"<>|]/g, '') + '.pdf' : basename(made);
   // Relative to dataDir: the role file is shared between machines.
   const done = { ...role, cv: { path: `output/cv-${key}.pdf`, name, pages: pageCount(bytes) } };
   writeRole(config, done);
@@ -450,9 +462,9 @@ export async function runJob(config, deps, id) {
       writeStatus(config, id, 'running');
       const repo = await dataRepo(config, deps);
       await repo.pull();
-      const { action, url } = request;
+      const { action, url, jobText } = request;
       const result = action === 'cv'
-        ? await makeCv(config, deps, url)
+        ? await makeCv(config, deps, url, { jobText })
         : await analyse(config, deps, { url, retrySkipped: true });
       await repo.push();
       return result;
