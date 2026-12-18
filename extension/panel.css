@@ -1,25 +1,81 @@
-:root { color-scheme: light dark; --line: light-dark(#d5d9de, #41464d); --muted: light-dark(#59616b, #a4acb6); --accent: light-dark(#0b5f4b, #6fd3b6); --on-accent: light-dark(#fff, #06261e); }
-body { margin: 0; font: 14px/1.45 system-ui, sans-serif; }
-main { padding: 16px; }
-button, input, select, textarea { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; box-sizing: border-box; }
-button { cursor: pointer; }
-button:disabled { opacity: .6; cursor: default; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.primary { width: 100%; padding: 11px; border: 0; background: var(--accent); color: var(--on-accent); font-weight: 600; }
-#status, #jobStatus, small, #cvName { color: var(--muted); }
-#analyse, #customise { width: 100%; }
-#fill { margin-top: 12px; }
-#usingCv { overflow-wrap: anywhere; }
-h2 { font-size: 14px; margin: 18px 0 4px; }
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#f4f6fb, #12152a);
+  --surface: light-dark(#ffffff, #1b1f3a);
+  --ink: light-dark(#1c2050, #e8eaf8);
+  --muted: light-dark(#5b6186, #a3a8c8);
+  --line: light-dark(#dcdfee, #2e3356);
+  --act: light-dark(#3b3fd8, #9093ff);
+  --on-act: light-dark(#ffffff, #10123a);
+  --gold: light-dark(#e9a21b, #f2b640);
+  --on-gold: #2a1c00;
+  --stop: light-dark(#b83a26, #f08a76);
+  --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.5 var(--text); }
+main { padding: 4px 16px 24px; }
+button, input, select, textarea { font: inherit; color: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-sizing: border-box; }
+button { cursor: pointer; border-radius: 10px; }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 2px solid var(--act); outline-offset: 2px; }
+
+/* Header: the user's initials make the panel theirs. */
+.top { display: flex; align-items: center; gap: 12px; padding: 16px 16px 12px; }
+.initials { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--ink); color: var(--paper); font: 600 13px/1 var(--display); letter-spacing: .02em; }
+.initials:empty { display: none; }
+h1 { margin: 0; font: 600 17px/1.2 var(--display); }
+#hello { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; }
+
+/* The job card is the one raised surface. */
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 16px; box-shadow: 0 1px 0 var(--line), 0 8px 24px -16px light-dark(#1c205040, #00000080); }
+.head { display: flex; gap: 14px; align-items: center; }
+.head h2 { margin: 0; font: 600 16px/1.3 var(--display); }
+.co { margin: 2px 0 0; color: var(--muted); }
+
+/* Score dial: the arc turns gold only at or above the 3.5 cut-off. */
+.dial { --arc: var(--muted); flex: none; position: relative; display: grid; place-content: center; width: 68px; height: 68px; border-radius: 50%;
+  background: conic-gradient(var(--arc) calc(var(--p) * 1%), var(--line) 0); }
+.dial::before { content: ""; position: absolute; inset: 6px; border-radius: 50%; background: var(--surface); }
+.dial.go { --arc: var(--gold); }
+.dial b, .dial small { position: relative; text-align: center; font-variant-numeric: tabular-nums; }
+.dial b { font: 700 22px/1 var(--display); }
+.dial small { color: var(--muted); font-size: 11px; }
+.verdict { margin: 12px 0 0; }
+.gaps h3 { margin: 12px 0 4px; font: 600 13px/1.3 var(--display); }
+.gaps li { border: 0; padding: 3px 0 3px 14px; position: relative; color: var(--muted); }
+.gaps li::before { content: ""; position: absolute; left: 0; top: .7em; width: 6px; height: 2px; background: var(--gold); }
+.warn { color: var(--stop); }
+
+#jobStatus { margin: 12px 0 0; color: var(--muted); }
+.progress { height: 3px; margin-top: 10px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.progress::after { content: ""; display: block; width: 35%; height: 100%; border-radius: 2px; background: var(--act); animation: slide 1.4s ease-in-out infinite; }
+@keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+@media (prefers-reduced-motion: reduce) { .progress::after { animation: none; width: 100%; opacity: .5; } }
+
+.actions { display: flex; gap: 8px; margin-top: 12px; }
+.actions > * { flex: 1; }
+.actions [hidden] { display: none; }
+.act { padding: 10px; border: 0; background: var(--act); color: var(--on-act); font-weight: 600; }
+.act.gold { background: var(--gold); color: var(--on-gold); }
+.stop { padding: 10px; border: 1.5px solid var(--stop); background: transparent; color: var(--stop); font-weight: 600; }
+.using { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); overflow-wrap: anywhere; }
+.using strong { color: var(--ink); font-weight: 600; }
+.link { border: 0; padding: 0 0 0 6px; background: none; color: var(--act); font-weight: 600; }
+
+.primary { width: 100%; margin-top: 16px; padding: 12px; border: 0; background: var(--ink); color: var(--paper); font-weight: 600; }
+#status, small, #cvName { color: var(--muted); }
+#usingCv[hidden] { display: none; }
+h2 { font: 600 14px/1.3 var(--display); margin: 18px 0 4px; }
 ul { list-style: none; margin: 0; padding: 0; }
 li { padding: 9px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 li small { display: block; }
-.jump { border: 0; padding: 0; background: none; color: inherit; text-align: left; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.jump { border: 0; padding: 0; background: none; text-align: left; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
 li form { display: flex; gap: 6px; margin-top: 6px; }
 li form > :first-child { flex: 1; min-width: 0; }
 details { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 12px; }
-summary { cursor: pointer; font-weight: 600; }
+summary { cursor: pointer; font: 600 14px/1.4 var(--display); }
 #profile label { display: block; margin-top: 10px; }
 #profile input:not([type=checkbox]), #profile textarea { width: 100%; }
-fieldset { margin: 8px 0; border: 1px solid var(--line); border-radius: 6px; }
+fieldset { margin: 8px 0; border: 1px solid var(--line); border-radius: 10px; }
 fieldset button { margin-top: 10px; }

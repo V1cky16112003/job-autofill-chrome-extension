@@ -20,14 +20,39 @@ function covers(base, url) {
     && [...a.searchParams].every(([key, value]) => b.searchParams.getAll(key).includes(value))
     && (!a.hash || a.hash === b.hash);
 }
-// The tailored CV goes to its posting, or to the page the user chose it for; anywhere else gets the main one.
-export const activeCv = ({ tailoredCv, cv }, url) => (tailoredCv && (covers(tailoredCv.url, url) || covers(tailoredCv.use, url)) ? tailoredCv : cv);
+// Every job is kept under its posting link. A tab shows the job whose link is that page or one above it, the closest first.
+export function jobFor(jobs = {}, url) {
+  return Object.values(jobs).filter((j) => covers(j.url, url)).sort((a, b) => b.url.length - a.url.length)[0] ?? null;
+}
+// A job's tailored CV goes to its posting, or to the page the user chose it for; anywhere else gets the main one.
+export function activeCv({ jobs = {}, cv }, url) {
+  const own = jobFor(jobs, url);
+  if (own?.cv && !own.main) return own.cv;
+  return Object.values(jobs).find((j) => j.cv && !j.main && covers(j.cv.use, url))?.cv ?? cv;
+}
+// The newest tailored CV, for a page that is not its posting (another site's application form).
+export const newestCv = (jobs = {}) => Object.values(jobs).filter((j) => j.cv).sort((a, b) => b.cv.at - a.cv.at)[0] ?? null;
+
+async function updateJob(storage, url, change) {
+  const { jobs = {} } = await storage.get('jobs');
+  const next = typeof change === 'function' ? change(jobs[url]) : { ...jobs[url], ...change };
+  await storage.set({ jobs: { ...jobs, [url]: next } });
+  return next;
+}
 export async function useCustomCv(storage, url) {
-  const { tailoredCv } = await storage.get('tailoredCv');
-  if (tailoredCv) await storage.set({ tailoredCv: { ...tailoredCv, use: url } });
+  const { jobs } = await storage.get('jobs');
+  const job = newestCv(jobs);
+  if (job) await updateJob(storage, job.url, (j) => ({ ...j, main: false, cv: { ...j.cv, use: url } }));
 }
 export const saveToken = (storage, token) => storage.set({ n8nToken: token.trim() });
-export const useMainCv = (storage) => storage.remove('tailoredCv');
+// Only the job on this page goes back to the main CV.
+export async function useMainCv(storage, url) {
+  const { jobs } = await storage.get('jobs');
+  const own = jobFor(jobs, url);
+  if (own) await updateJob(storage, own.url, { main: true });
+  const chosen = Object.values(jobs ?? {}).find((j) => j.cv && covers(j.cv.use, url));
+  if (chosen) await updateJob(storage, chosen.url, (j) => ({ ...j, cv: { ...j.cv, use: undefined } }));
+}
 
 // A file Fill found already there may be any CV, so it is not named.
 export const cvNote = (fields, cv) => (fields.some((f) => f.type === 'file' && f.done && f.source !== 'already there') ? ` CV uploaded: ${cv.name}.` : '');
@@ -58,7 +83,7 @@ export function view(status, job = {}) {
   return {
     line: `${name}: ${text}`,
     role: scored ? role : null,
-    showCustomise: scored && role.score >= CUT_OFF,
+    showCustomise: scored,
     busy: status.state === 'queued' || status.state === 'running',
     warning: status.cv?.pages > 1 ? `${status.cv.pages} pages, your rule is one` : '',
   };
@@ -88,6 +113,16 @@ async function request({ fetch, storage }, path, body) {
 async function watch(deps, job, show) {
   const { storage, wait = () => new Promise((ok) => setTimeout(ok, 5000)) } = deps;
   const report = (status) => show(view(status, job), job);
+  // Kept on the job, without the PDF, so reopening the link shows it again without polling.
+  const finish = async (status) => {
+    const { state, message, cv } = status;
+    const role = status.role ?? job.role ?? null;
+    job = await updateJob(storage, job.url, (j) => ({
+      ...j, role, last: { state, message, role, cv: cv && { name: cv.name, pages: cv.pages } },
+      ...(cv && { main: false, cv: { name: cv.name, base64: cv.base64, pages: cv.pages, company: role?.company, title: role?.title, url: job.url, at: Date.now() } }),
+    }));
+    return report(status);
+  };
   let misses = 0;
   let queued = 0;
   for (;; await wait()) {
@@ -95,7 +130,7 @@ async function watch(deps, job, show) {
     try {
       status = await request(deps, `job-status?id=${encodeURIComponent(job.id)}`);
     } catch (e) {
-      // The job stays stored, so reopening the panel picks it up again.
+      // The job stays unfinished, so reopening the panel picks it up again.
       if (e.final || ++misses >= MAX_MISSES) return report({ state: 'failed', message: e.message });
       report({ state: 'queued', message: e.message });
       continue;
@@ -105,18 +140,13 @@ async function watch(deps, job, show) {
       report({ state: 'queued' });
       continue;
     }
-    // Another window's panel may have started a newer job.
-    const { job: latest } = await storage.get('job');
-    if (latest && latest.id !== job.id) {
-      job = latest;
-      misses = queued = 0;
-      continue;
-    }
+    // A newer job for this link, from this or another window, took over.
+    const { jobs } = await storage.get('jobs');
+    if (jobs?.[job.url] && jobs[job.url].id !== job.id) return;
     // Right after the POST, n8n may not have the id yet.
     const unknown = status.state === 'failed' && status.message === 'No such job.';
     if (unknown ? ++misses >= MAX_MISSES : status.state === 'queued' && ++queued >= MAX_QUEUED) {
-      await storage.remove('job');
-      return report({ state: 'failed', message: unknown ? 'n8n does not know this job. Press the button again.' : 'It never started. Check n8n, then press the button again.' });
+      return finish({ state: 'failed', message: unknown ? 'n8n does not know this job. Press the button again.' : 'It never started. Check n8n, then press the button again.' });
     }
     if (unknown) {
       report({ state: 'queued' });
@@ -127,15 +157,7 @@ async function watch(deps, job, show) {
       report(status);
       continue;
     }
-    const { state, message, cv } = status;
-    const role = status.role ?? job.role;
-    // Kept on the job, without the PDF, so reopening the panel neither polls again nor undoes "Use my main CV".
-    job = { ...job, role, last: { state, message, role, cv: cv && { name: cv.name, pages: cv.pages } } };
-    // Another window may have stored this result already.
-    if (!latest?.last) {
-      await storage.set({ job, ...(cv && { tailoredCv: { name: cv.name, base64: cv.base64, company: role.company, title: role.title, url: job.url } }) });
-    }
-    return report(status);
+    return finish(status);
   }
 }
 
@@ -147,8 +169,8 @@ export async function submit(deps, start, show) {
   try {
     const { id } = await request(deps, 'job', { action, url, jobText });
     if (!id) throw new Error('n8n sent no job id.');
-    job = { ...start, id };
-    await deps.storage.set({ job });
+    // A CV made earlier for this link stays with it.
+    job = await updateJob(deps.storage, url, (j) => ({ ...j, ...start, id, last: undefined }));
     await watch(deps, job, show);
   } catch (e) {
     // A throw must not leave the buttons disabled.
@@ -163,9 +185,6 @@ export async function analyseJob(deps, page, show) {
   try {
     const { url, title } = await page.connect();
     label = title || url;
-    // A CV tailored for another job must not be uploaded to this one; this job's status brings its own back.
-    const { tailoredCv } = await deps.storage.get('tailoredCv');
-    if (tailoredCv && !activeCv({ tailoredCv }, url)) await useMainCv(deps.storage);
     const linkedIn = /(^|\.)linkedin\.com$/.test(new URL(url).hostname);
     const jobText = linkedIn ? linkedInAdvert(await page.main()) : (await page.frames()).join('\n\n').trim().slice(0, MAX_TEXT);
     start = { action: 'analyse', url, jobText, label };
@@ -176,10 +195,21 @@ export async function analyseJob(deps, page, show) {
   await submit(deps, start, show);
 }
 
+// Stops whatever Analyse or Customise CV is queued or running; its poll then reads "Stopped."
+export const stopJobs = (deps) => request(deps, 'job', { action: 'stop' });
+
+// What a tab shows for its link: the stored job, or null for a fresh card. A job still running shows as running.
+export function shownFor(jobs, url) {
+  const job = jobFor(jobs, url);
+  if (!job) return null;
+  return [view(job.last ?? { state: job.id ? 'running' : 'queued' }, job), job];
+}
+
+// Picks up every job still running when the panel was closed.
 export async function resume(deps, show) {
-  const { job } = await deps.storage.get('job');
-  if (!job) return;
-  if (job.last) return show(view(job.last, job), job);
-  show(view({ state: 'queued', message: 'Checking…' }, job), job);
-  await watch(deps, job, show).catch((e) => show(view({ state: 'failed', message: e.message }, job), job));
+  const { jobs = {} } = await deps.storage.get('jobs');
+  await Promise.all(Object.values(jobs).filter((j) => j.id && !j.last).map((job) => {
+    show(view({ state: 'queued', message: 'Checking…' }, job), job);
+    return watch(deps, job, show).catch((e) => show(view({ state: 'failed', message: e.message }, job), job));
+  }));
 }

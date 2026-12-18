@@ -36,7 +36,9 @@ const [command, id] = process.argv.slice(2);
 try {
   const config = loadConfig();
   // Inherited by every child: claude and the career-ops scripts.
-  process.env.CAREER_OPS_DATA_DIR = config.dataDir;
+  // Files kept in career-ops itself need no variable, as in a manual run.
+  if (config.dataDir === config.careerOpsDir) delete process.env.CAREER_OPS_DATA_DIR;
+  else process.env.CAREER_OPS_DATA_DIR = config.dataDir;
   delete process.env.CAREER_OPS_ROOT;
   // A credential prompt would hang a job that holds the lock.
   process.env.GIT_TERMINAL_PROMPT = '0';

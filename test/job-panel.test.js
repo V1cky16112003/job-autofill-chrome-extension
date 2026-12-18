@@ -4,12 +4,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { activeCv, analyseJob, cvNote, linkedInAdvert, resume, saveToken, submit, useCustomCv, useMainCv, view } from '../extension/job.js';
+import { activeCv, analyseJob, cvNote, linkedInAdvert, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv, view } from '../extension/job.js';
 
 const MAIN = { name: 'main.pdf', base64: 'bWFpbg==' };
 const role = (over) => ({ status: 'scored', company: 'Acme', title: 'Analyst', score: 4.2, verdict: 'Good fit', gaps: ['dbt'], reason: '', ...over });
 const done = (over) => ({ id: 'a1', state: 'done', role: role(), message: '', cv: null, ...over });
 const tailored = { name: 'CV - Acme - Analyst.pdf', base64: 'dGFpbG9yZWQ=', pages: 1 };
+// Stored data with one job that has a tailored CV.
+const withCv = (posting, extra = {}) => ({ cv: MAIN, jobs: posting ? { [posting]: { id: 'c1', url: posting, cv: { ...tailored, url: posting, at: 1, ...extra } } } : {} });
 
 function fakeStorage(data) {
   return {
@@ -40,71 +42,94 @@ function setup(data, ...replies) {
   return { deps, calls, shown, show: (v, job) => shown.push({ ...v, job }), last: () => shown.at(-1) };
 }
 
-test('below 3.5 shows the score and no Customise button', () => {
-  const low = view(done({ role: role({ score: 3.4 }) }));
-  assert.equal(low.showCustomise, false);
-  assert.equal(low.role.score, 3.4);
-  assert.equal(view(done({ role: role({ score: 3.5 }) })).showCustomise, true);
+test('any scored role shows Customise, whatever the score; a skipped one does not', () => {
+  const low = view(done({ role: role({ score: 1.2 }) }));
+  assert.equal(low.showCustomise, true);
+  assert.equal(low.role.score, 1.2);
 
   const skipped = view(done({ role: role({ status: 'skipped', company: '', title: '', score: null, reason: 'needs_confirmation: closed' }) }), { label: 'Data Analyst | Beta' });
   assert.equal(skipped.showCustomise, false);
   assert.equal(skipped.line, 'Data Analyst | Beta: Not scored: needs_confirmation: closed');
 });
 
-test('Customise stores the CV with its company, and the main CV is untouched', async () => {
+test('Customise keeps the CV with its own job, and the main CV is untouched', async () => {
   const { deps, calls, show, last } = setup({ cv: MAIN }, { id: 'c1' }, done({ id: 'c1', cv: tailored }));
   await submit(deps, { action: 'cv', url: 'https://x.test/job/1', jobText: 'the advert', label: 'Tab', role: role() }, show);
   assert.equal(calls[0].url, 'http://127.0.0.1:5678/webhook/job');
   assert.equal(calls[0].method, 'POST');
   assert.equal(calls[0].headers['X-Pipeline-Token'], 't0k');
   assert.deepEqual(JSON.parse(calls[0].body), { action: 'cv', url: 'https://x.test/job/1', jobText: 'the advert' });
-  assert.deepEqual(deps.storage.data.tailoredCv, { name: tailored.name, base64: tailored.base64, company: 'Acme', title: 'Analyst', url: 'https://x.test/job/1' });
+  const job = deps.storage.data.jobs['https://x.test/job/1'];
+  assert.deepEqual({ ...job.cv, at: 0 }, { name: tailored.name, base64: tailored.base64, pages: 1, company: 'Acme', title: 'Analyst', url: 'https://x.test/job/1', at: 0 });
   assert.deepEqual(deps.storage.data.cv, MAIN);
   assert.equal(activeCv(deps.storage.data, 'https://x.test/job/1').name, tailored.name);
+  assert.equal(activeCv(deps.storage.data, 'https://x.test/job/2'), MAIN);
   assert.equal(last().busy, false);
 });
 
-test('Use my main CV removes only tailoredCv', async () => {
-  const data = { cv: MAIN, n8nToken: 't0k', profile: { email: 'a@b.test' }, tailoredCv: tailored, job: { id: 'c1', action: 'cv', url: 'https://x.test/1' } };
-  const { deps, calls, show, last } = setup(data, done({ id: 'c1', cv: tailored }));
-  await resume(deps, show);
-  await useMainCv(deps.storage);
-  assert.deepEqual(Object.keys(deps.storage.data).sort(), ['cv', 'job', 'n8nToken', 'profile']);
-  assert.equal(activeCv(deps.storage.data, 'https://x.test/1').name, 'main.pdf');
-  // Reopening the panel shows the result again, without bringing the tailored CV back.
-  await resume(deps, show);
-  assert.equal(deps.storage.data.tailoredCv, undefined);
-  assert.equal(calls.length, 1, 'a finished job is not polled again');
-  assert.equal(last().line, 'Acme, Analyst: CV ready.');
-  assert.equal(last().busy, false);
+test('each link keeps its own result; a new link shows nothing', async () => {
+  const a = setup({}, { id: 'a1' }, done({ id: 'a1' }));
+  await submit(a.deps, { action: 'analyse', url: 'https://x.test/a', jobText: 'ad', label: 'A' }, a.show);
+  const b = { ...a, deps: { ...a.deps, fetch: setup({}, { id: 'b1' }, done({ id: 'b1', role: role({ company: 'Beta', score: 2.1 }) })).deps.fetch } };
+  await submit(b.deps, { action: 'analyse', url: 'https://x.test/b', jobText: 'ad', label: 'B' }, b.show);
+  const { jobs } = a.deps.storage.data;
+  assert.equal(shownFor(jobs, 'https://x.test/a')[0].role.company, 'Acme');
+  assert.equal(shownFor(jobs, 'https://x.test/a/apply')[0].role.company, 'Acme');
+  assert.equal(shownFor(jobs, 'https://x.test/b')[0].role.score, 2.1);
+  assert.equal(shownFor(jobs, 'https://x.test/c'), null);
+  // Analysing a link again keeps the CV it already has.
+  jobs['https://x.test/a'].cv = { ...tailored, url: 'https://x.test/a', at: 1 };
+  const again = setup({ jobs }, { id: 'a2' }, done({ id: 'a2' }));
+  await submit(again.deps, { action: 'analyse', url: 'https://x.test/a', jobText: 'ad', label: 'A' }, again.show);
+  assert.equal(again.deps.storage.data.jobs['https://x.test/a'].cv.name, tailored.name);
 });
 
-test('a stored job resumes polling', async () => {
+test('a job still running shows as running on its link', () => {
+  const jobs = { 'https://x.test/a': { id: 'a1', action: 'cv', url: 'https://x.test/a', role: role() } };
+  const [v] = shownFor(jobs, 'https://x.test/a');
+  assert.equal(v.busy, true);
+  assert.match(v.line, /Making your CV/);
+});
+
+test('Use my main CV changes only this link\'s job', async () => {
+  const jobs = {
+    'https://x.test/1': { id: 'c1', url: 'https://x.test/1', last: done(), cv: { ...tailored, url: 'https://x.test/1', at: 1 } },
+    'https://x.test/2': { id: 'c2', url: 'https://x.test/2', last: done(), cv: { ...tailored, name: 'two.pdf', url: 'https://x.test/2', at: 2 } },
+  };
+  const storage = fakeStorage({ cv: MAIN, jobs });
+  await useMainCv(storage, 'https://x.test/1');
+  assert.equal(activeCv(storage.data, 'https://x.test/1'), MAIN);
+  assert.equal(activeCv(storage.data, 'https://x.test/2').name, 'two.pdf');
+  assert.ok(storage.data.jobs['https://x.test/1'].cv, 'the CV is kept, only not used');
+});
+
+test('stored jobs still running resume polling; finished ones are not polled', async () => {
   const unknown = { id: 'a1', state: 'failed', role: null, message: 'No such job.', cv: null };
-  const { deps, calls, shown, show, last } = setup(
-    { job: { id: 'a1', action: 'analyse', url: 'https://x.test/1', jobText: 'ad', label: 'Tab' } },
-    unknown, new TypeError('fetch failed'), { id: 'a1', state: 'running', role: null, message: '', cv: null }, done(),
-  );
+  const jobs = {
+    'https://x.test/1': { id: 'a1', action: 'analyse', url: 'https://x.test/1', jobText: 'ad', label: 'Tab' },
+    'https://x.test/9': { id: 'z9', action: 'analyse', url: 'https://x.test/9', last: done({ id: 'z9' }) },
+  };
+  const { deps, calls, shown, show, last } = setup({ jobs },
+    unknown, new TypeError('fetch failed'), { id: 'a1', state: 'running', role: null, message: '', cv: null }, done());
   await resume(deps, show);
   assert.equal(calls.length, 4);
-  assert.equal(calls[0].url, 'http://127.0.0.1:5678/webhook/job-status?id=a1');
-  assert.equal(calls[0].headers['X-Pipeline-Token'], 't0k');
+  assert.ok(calls.every((c) => c.url === 'http://127.0.0.1:5678/webhook/job-status?id=a1'));
   assert.ok(shown.every((v) => !/No such job|failed/i.test(v.line)), shown.map((v) => v.line).join(' / '));
   assert.equal(last().showCustomise, true);
   assert.equal(last().job.role.company, 'Acme');
-  assert.equal(deps.storage.data.job.jobText, 'ad', 'kept for the CV request');
+  assert.equal(deps.storage.data.jobs['https://x.test/1'].jobText, 'ad', 'kept for the CV request');
 
-  // An id that stays unknown is given up on.
-  const lost = setup({ job: { id: 'a2', action: 'analyse', url: 'https://x.test/2' } }, unknown);
+  // An id that stays unknown is given up on, and says so when its link is opened again.
+  const lost = setup({ jobs: { 'https://x.test/2': { id: 'a2', action: 'analyse', url: 'https://x.test/2' } } }, unknown);
   await resume(lost.deps, lost.show);
   assert.equal(lost.last().busy, false);
   assert.match(lost.last().line, /does not know this job/);
-  assert.equal(lost.deps.storage.data.job, undefined);
+  assert.match(shownFor(lost.deps.storage.data.jobs, 'https://x.test/2')[0].line, /does not know this job/);
 });
 
 test('a result is labelled with its own company after the tab changes', async () => {
   const stored = { id: 'a1', action: 'analyse', url: 'https://x.test/1', label: 'Some other tab title' };
-  const { deps, show, last } = setup({ job: stored }, done());
+  const { deps, show, last } = setup({ jobs: { [stored.url]: stored } }, done());
   await resume(deps, show);
   assert.equal(last().line, 'Acme, Analyst: Analysed.');
 
@@ -134,11 +159,12 @@ test('n8n not running says "Start n8n"; a wrong token says so', async () => {
   }
 
   // n8n stopping during a job keeps the job, so reopening the panel picks it up.
-  const stopped = setup({ job: { id: 'a1', ...request } }, new TypeError('fetch failed'));
+  const stopped = setup({ jobs: { [request.url]: { id: 'a1', ...request } } }, new TypeError('fetch failed'));
   await resume(stopped.deps, stopped.show);
   assert.match(stopped.last().line, /Start n8n/);
   assert.equal(stopped.last().busy, false);
-  assert.equal(stopped.deps.storage.data.job.id, 'a1');
+  assert.equal(stopped.deps.storage.data.jobs[request.url].id, 'a1');
+assert.equal(stopped.deps.storage.data.jobs[request.url].last, undefined, 'still unfinished, so it is polled again');
 
   const none = setup({ n8nToken: '' }, done());
   await submit(none.deps, request, none.show);
@@ -166,7 +192,7 @@ test('Fill uploads the tailored CV when there is one', async (t) => {
   await page.setContent('<form><label for="f">Upload CV</label><input id="f" type="file"></form>');
   await page.addScriptTag({ path: path.resolve(import.meta.dirname, '../extension/engine.js') });
   await page.evaluate(() => jobFill.scan());
-  await page.evaluate((cv) => jobFill.fill([{ id: 0, values: ['cv'] }], cv), activeCv({ cv: MAIN, tailoredCv: { ...tailored, url: 'https://x.test/1' } }, 'https://x.test/1'));
+  await page.evaluate((cv) => jobFill.fill([{ id: 0, values: ['cv'] }], cv), activeCv(withCv('https://x.test/1'), 'https://x.test/1'));
   assert.deepEqual(await page.evaluate(async () => [f.files[0].name, await f.files[0].text()]), [tailored.name, 'tailored']);
 });
 
@@ -220,32 +246,16 @@ test('a new Analyse that fails clears the previous card', async () => {
   assert.equal(last().busy, false);
 });
 
-test('Analyse on another job drops the tailored CV; its own job keeps or restores it', async () => {
-  const mine = { ...tailored, url: 'https://x.test/a' };
-  const analyse = async (data, url, ...replies) => {
-    const { deps, show } = setup({ cv: MAIN, ...data }, ...replies);
-    await analyseJob(deps, { connect: async () => ({ url, title: 'Tab' }), frames: async () => ['advert'] }, show);
-    return deps.storage.data;
-  };
-  const other = await analyse({ tailoredCv: mine }, 'https://x.test/b', new TypeError('fetch failed'));
-  assert.equal(other.tailoredCv, undefined);
-  assert.deepEqual(other.cv, MAIN);
-  assert.deepEqual((await analyse({ tailoredCv: mine }, mine.url, new TypeError('fetch failed'))).tailoredCv, mine);
-  assert.deepEqual((await analyse({ tailoredCv: mine }, `${mine.url}/apply`, new TypeError('fetch failed'))).tailoredCv, mine);
-  const back = await analyse({}, mine.url, { id: 'a1' }, done({ cv: tailored }));
-  assert.equal(back.tailoredCv.url, mine.url);
-});
-
 test('the tailored CV check works without URL.canParse (Chrome 117 to 119)', (t) => {
   const { canParse } = URL;
   URL.canParse = undefined;
   t.after(() => { URL.canParse = canParse; });
-  assert.equal(activeCv({ cv: MAIN, tailoredCv: { ...tailored, url: 'https://x.test/1' } }, 'https://x.test/1').name, tailored.name);
-  assert.equal(activeCv({ cv: MAIN, tailoredCv: tailored }, 'https://x.test/1'), MAIN);
+  assert.equal(activeCv(withCv('https://x.test/1'), 'https://x.test/1').name, tailored.name);
+  assert.equal(activeCv(withCv('https://x.test/2'), 'https://x.test/1'), MAIN);
 });
 
 test('the tailored CV goes only to its own posting and pages under it, unless chosen', async () => {
-  const at = (posting, tab, extra) => activeCv({ cv: MAIN, tailoredCv: { ...tailored, url: posting, ...extra } }, tab).name === tailored.name;
+  const at = (posting, tab) => activeCv(withCv(posting), tab).name === tailored.name;
   const job = 'https://x.test/jobs/1';
   for (const tab of [job, `${job}/`, `${job}/apply`, `${job}?source=li`, `${job}#form`]) assert.ok(at(job, tab), tab);
   for (const tab of ['https://x.test/jobs/2', 'https://x.test/jobs/12', 'https://x.test/jobs', 'https://ats.test/jobs/1', '', undefined]) assert.equal(at(job, tab), false, tab);
@@ -255,7 +265,7 @@ test('the tailored CV goes only to its own posting and pages under it, unless ch
   assert.equal(at('https://x.test/#/job/1', 'https://x.test/#/job/2'), false);
   assert.equal(at(undefined, job), false);
 
-  const storage = fakeStorage({ cv: MAIN, tailoredCv: { ...tailored, url: job } });
+  const storage = fakeStorage(withCv(job));
   await useCustomCv(storage, 'https://ats.test/acme/7');
   const chosen = (tab) => activeCv(storage.data, tab).name === tailored.name;
   assert.ok(chosen('https://ats.test/acme/7') && chosen('https://ats.test/acme/7/step2') && chosen(job));
@@ -269,7 +279,7 @@ test('Fill names the CV it uploaded', () => {
 
 test('a status with no known state is given up on', async () => {
   for (const reply of [{}, null, { state: 'paused' }]) {
-    const { deps, show, last } = setup({ job: { id: 'a1', action: 'analyse', url: 'https://x.test/1' } }, reply);
+    const { deps, show, last } = setup({ jobs: { 'https://x.test/1': { id: 'a1', action: 'analyse', url: 'https://x.test/1' } } }, reply);
     await resume(deps, show);
     assert.equal(last().busy, false);
     assert.match(last().line, /no job state/);
@@ -279,9 +289,16 @@ test('a status with no known state is given up on', async () => {
 test('a storage failure during Customise leaves the button usable', async () => {
   const { deps, show, last } = setup({}, { id: 'c1' }, done({ id: 'c1', cv: tailored }));
   const { set } = deps.storage;
-  deps.storage.set = async (values) => { if (values.tailoredCv) throw new Error('QUOTA_BYTES exceeded'); return set(values); };
+  deps.storage.set = async (values) => { if (Object.values(values.jobs ?? {}).some((j) => j.cv)) throw new Error('QUOTA_BYTES exceeded'); return set(values); };
   await submit(deps, { action: 'cv', url: 'https://x.test/1', role: role() }, show);
   assert.equal(last().busy, false);
   assert.equal(last().showCustomise, true);
   assert.match(last().line, /QUOTA_BYTES/);
+});
+
+test('Stop posts a stop request with the token', async () => {
+  const { deps, calls } = setup({}, { id: 's1' });
+  await stopJobs(deps);
+  assert.deepEqual([calls[0].url, calls[0].method, calls[0].headers['X-Pipeline-Token'], JSON.parse(calls[0].body)],
+    ['http://127.0.0.1:5678/webhook/job', 'POST', 't0k', { action: 'stop' }]);
 });

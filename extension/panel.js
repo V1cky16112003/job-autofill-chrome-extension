@@ -1,9 +1,9 @@
 import { norm, resolve, checkAnswer, isConsent, matchEntries, wrongCountry } from './match.js';
-import { activeCv, analyseJob, cvNote, resume, saveToken, submit, useCustomCv, useMainCv } from './job.js';
+import { activeCv, analyseJob, CUT_OFF, cvNote, jobFor, newestCv, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv } from './job.js';
 
 const $ = (id) => document.getElementById(id);
 const status = (t) => ($('status').textContent = t);
-const load = async () => ({ profile: {}, saved: {}, cv: null, ...(await chrome.storage.local.get(['profile', 'saved', 'cv', 'tailoredCv'])) });
+const load = async () => ({ profile: {}, saved: {}, cv: null, ...(await chrome.storage.local.get(['profile', 'saved', 'cv', 'jobs'])) });
 const make = (tag, props, ...kids) => {
   const el = Object.assign(document.createElement(tag), props);
   el.append(...kids);
@@ -186,19 +186,38 @@ async function showSaved() {
 
 // ---- this job ----
 const n8n = { fetch: (...a) => fetch(...a), storage: chrome.storage.local };
-let shown; // the job on screen, which need not be the current tab's
+let here; // the active tab's link
+let shown; // the job on screen: always this tab's
+const fresh = { line: 'Open a job posting, then analyse it.', role: null, showCustomise: false, busy: false, warning: '' };
+// Each link keeps its own job: another link's updates wait until its tab is shown.
 function showJob(v, job) {
+  if (job?.url && !jobFor({ [job.url]: job }, here)) return;
   shown = job;
   $('jobStatus').textContent = v.line;
   const r = v.role;
+  const dial = (score) => {
+    const el = make('div', { className: `dial${score >= CUT_OFF ? ' go' : ''}`, role: 'img', ariaLabel: `Score ${score} of 5` }, make('b', {}, String(score)), make('small', {}, 'of 5'));
+    el.style.setProperty('--p', String(Math.min(100, Math.max(0, (score / 5) * 100))));
+    return el;
+  };
   $('role').replaceChildren(
-    ...(r ? [make('h2', {}, `${r.company}, ${r.title}`), make('p', {}, `Score ${r.score} of 5. ${r.verdict}`)] : []),
-    ...(r?.gaps.length ? [make('ul', {}, ...r.gaps.map((g) => make('li', {}, `Gap: ${g}`)))] : []),
-    ...(v.warning ? [make('p', {}, v.warning)] : []),
+    ...(r ? [make('div', { className: 'head' }, dial(r.score), make('div', {}, make('h2', {}, r.title), make('p', { className: 'co' }, r.company))),
+      make('p', { className: 'verdict' }, r.verdict)] : []),
+    ...(r?.gaps.length ? [make('div', { className: 'gaps' }, make('h3', {}, 'Gaps to address'), make('ul', {}, ...r.gaps.map((g) => make('li', {}, g))))] : []),
+    ...(v.warning ? [make('p', { className: 'warn' }, v.warning)] : []),
   );
-  $('customise').hidden = !v.showCustomise;
+  // While a job runs, Stop replaces the buttons.
+  $('customise').hidden = !v.showCustomise || v.busy;
+  $('analyse').hidden = v.busy;
+  $('stop').hidden = $('progress').hidden = !v.busy;
   $('analyse').disabled = $('customise').disabled = v.busy;
+  if (!v.busy) $('stop').disabled = false;
 }
+$('stop').onclick = async () => {
+  $('stop').disabled = true;
+  $('jobStatus').textContent = 'Stopping…';
+  try { await stopJobs(n8n); } catch (e) { $('jobStatus').textContent = e.message; $('stop').disabled = false; }
+};
 
 $('analyse').onclick = () => {
   $('analyse').disabled = $('customise').disabled = true;
@@ -212,24 +231,34 @@ $('customise').onclick = () => submit(n8n, { action: 'cv', url: shown.url, jobTe
 
 async function showCv() {
   const data = await load();
-  const { tailoredCv, cv } = data;
-  const custom = !!tailoredCv && activeCv(data, (await activeTab())?.url) === tailoredCv;
-  $('usingCv').hidden = !tailoredCv;
-  $('usingName').textContent = custom ? tailoredCv.name : cv ? `${cv.name} (your main CV)` : 'none saved';
+  const using = activeCv(data, here);
+  const custom = !!using && using !== data.cv;
+  const newest = newestCv(data.jobs);
+  $('usingCv').hidden = !newest;
+  $('usingName').textContent = custom ? using.name : data.cv ? `${data.cv.name} (your main CV)` : 'none saved';
   $('openCv').hidden = $('mainCv').hidden = !custom;
   $('customCv').hidden = custom;
-  $('customCv').textContent = `Use the custom CV for ${tailoredCv?.company || 'the analysed job'}`;
+  $('customCv').textContent = `Use the custom CV for ${newest?.cv.company || 'the analysed job'}`;
 }
-chrome.storage.onChanged.addListener((changes) => (changes.tailoredCv || changes.cv) && showCv());
-chrome.tabs.onActivated.addListener(() => showCv());
-chrome.tabs.onUpdated.addListener((id, changes) => changes.url && showCv());
-$('customCv').onclick = async () => useCustomCv(chrome.storage.local, (await activeTab())?.url);
+// Shows this tab's job where it was left, or a fresh card for a link never analysed.
+async function showTab() {
+  here = (await activeTab())?.url;
+  const { jobs } = await load();
+  const [v, job] = shownFor(jobs, here) ?? [fresh, null];
+  showJob(v, job);
+  showCv();
+}
+chrome.storage.onChanged.addListener((changes) => (changes.jobs || changes.cv) && showCv());
+chrome.tabs.onActivated.addListener(() => showTab());
+chrome.tabs.onUpdated.addListener((id, changes) => changes.url && showTab());
+chrome.windows?.onFocusChanged.addListener(() => showTab());
+$('customCv').onclick = () => useCustomCv(chrome.storage.local, here);
 $('openCv').onclick = async () => {
-  const { tailoredCv } = await load();
-  const bytes = Uint8Array.from(atob(tailoredCv.base64), (c) => c.charCodeAt(0));
+  const cv = activeCv(await load(), here);
+  const bytes = Uint8Array.from(atob(cv.base64), (c) => c.charCodeAt(0));
   chrome.tabs.create({ url: URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })) });
 };
-$('mainCv').onclick = () => useMainCv(chrome.storage.local);
+$('mainCv').onclick = () => useMainCv(chrome.storage.local, here);
 $('token').onchange = async (e) => {
   await saveToken(chrome.storage.local, e.target.value);
   $('jobStatus').textContent = 'Token saved.';
@@ -274,8 +303,13 @@ const { profile, cv } = await load();
 for (const i of $('profile').elements) if (i.name in profile) i.type === 'checkbox' ? (i.checked = profile[i.name]) : (i.value = profile[i.name]);
 for (const list of ['jobs', 'education']) for (const row of profile[list] ?? []) addRow(list, row);
 if (cv) $('cvName').textContent = `Saved CV: ${cv.name}`;
+const first = profile.preferredName || profile.firstName;
+$('initials').textContent = [first, profile.lastName].map((n) => n?.[0] ?? '').join('').toUpperCase();
+if (first) $('hello').textContent = `${first}'s job search`;
 $('setup').open = !profile.email;
 showSaved();
-showCv();
 $('token').value = (await chrome.storage.local.get('n8nToken')).n8nToken ?? '';
+// The single job and CV kept before jobs were stored per link.
+chrome.storage.local.remove(['job', 'tailoredCv']);
+await showTab();
 resume(n8n, showJob);
