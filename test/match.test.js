@@ -92,3 +92,14 @@ test('Workday wording: cellular phones and degrees without an apostrophe', () =>
   assert.deepEqual(resolve({ ...entry, options: ['Bachelor of Arts', 'Bachelor of Science'] }, {}, {}).values, ["Bachelor's Degree"], 'two fit, so it does not guess');
   assert.deepEqual(resolve({ label: 'Phone Device Type', key: 'phoneType', options: ['Home', 'Home Cellular'] }, { phone: '+44 1' }, {}).values, ['Home Cellular']);
 });
+
+test('education boxes on any site take your newest school; months are left to you', () => {
+  const me = { ...profile, education: [{ school: 'Imperial College London', degree: 'Master of Science', field: 'AI', from: '2023', to: '2024' }] };
+  const at = (label, extra) => resolve({ label, type: 'text', ...extra }, me, {});
+  assert.deepEqual(at('School').values, ['Imperial College London']);
+  assert.deepEqual(at('Degree', { type: 'select', options: ['BSc', 'MSc (Master of Science)'] }).values, ['MSc (Master of Science)']);
+  assert.deepEqual(at('Field of Study').values, ['AI']);
+  assert.deepEqual([at('Start Date Year...').values, at('End Date Year...').values], [['2023'], ['2024']]);
+  assert.match(at('Start Date Month...').reason, /month/);
+  assert.match(r('School').reason, /education/);
+});

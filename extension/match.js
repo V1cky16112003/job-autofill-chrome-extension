@@ -91,6 +91,25 @@ function resolveEntry(field) {
   return value ? { values: [value], source: 'profile' } : { reason: 'Not in your profile' };
 }
 
+// Education boxes outside Workday, named by their labels.
+// shortcut: always your newest school, since these forms show one entry; pair entries by position if a form shows several.
+const SCHOOL = [
+  ['school', /^(school|university|college|institution)( name)?$/],
+  ['degree', /^degree( type| level)?$/],
+  ['field', /^(field of study|major|discipline|subject|course)$/],
+  ['from', /^start (date )?year$/],
+  ['to', /^(end|graduation) (date )?year$/],
+  ['month', /^(start|end|graduation) (date )?month$/],
+];
+function schoolAnswer(key, field, item) {
+  const [name] = SCHOOL.find(([, re]) => re.test(key)) ?? [];
+  if (!name) return null;
+  if (!item) return { reason: 'Add your education to your profile' };
+  if (name === 'month') return { reason: 'Your profile has years only: choose the month on the page' };
+  const value = name === 'degree' ? sameDegree(item.degree, field.options) : item[name];
+  return value ? { values: [value], source: 'profile' } : { reason: 'Not in your profile' };
+}
+
 /** → {values, source} to fill, {reason} to leave for the user, {skip} to say nothing, or null to ask the AI. */
 export function resolve(field, profile, saved) {
   if (field.entry && ENTRY_KINDS.includes(field.entry.kind)) return resolveEntry(field);
@@ -103,6 +122,8 @@ export function resolve(field, profile, saved) {
   if (isConsent(field)) return { reason: 'Agreement or tick box: read and answer it yourself' };
   if (saved[key]) return { values: saved[key], source: isSensitive(field) ? 'saved answer. Check it is right for this job and country' : 'saved answer' };
   if (field.private) return { reason: 'Personal question: needs your answer' };
+  const school = schoolAnswer(key, field, profile.education?.[0]);
+  if (school) return school;
   const rule = KEYS[field.key] ? [KEYS[field.key]] : RULES.find(([, re]) => re.test(key));
   if (rule) {
     const p = { ...profile, fullName: `${profile.firstName ?? ''} ${profile.lastName ?? ''}`.trim(),

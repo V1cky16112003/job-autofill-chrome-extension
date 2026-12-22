@@ -3,97 +3,144 @@
 <meta charset="utf-8">
 <title>Job Autofill</title>
 <link rel="stylesheet" href="panel.css">
-<header class="top">
-  <span id="initials" class="initials" aria-hidden="true"></span>
-  <div>
-    <h1>Job Autofill</h1>
-    <p id="hello">Score a posting, tailor your CV, fill the form.</p>
+<div class="wall"></div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="lenses"></defs></svg>
+
+<main id="root" class="page">
+  <h1 class="large">Job Autofill</h1>
+  <div class="group">
+    <button type="button" class="row me go" data-open="setup"><span id="initials" class="avatar" aria-hidden="true"></span><span class="t"><b id="hello">Add your profile</b><small>Profile, work history and education</small></span></button>
   </div>
-</header>
-<main>
-  <section id="job" class="card" aria-label="This job">
-    <div id="role"></div>
-    <p id="jobStatus" role="status">Open a job posting, then analyse it.</p>
-    <div id="progress" class="progress" hidden></div>
-    <div class="actions">
-      <button id="analyse" class="act">Analyse job</button>
-      <button id="customise" class="act gold" hidden>Customise CV</button>
-      <button id="stop" class="stop" hidden>Stop</button>
+
+  <section id="job" class="group" aria-label="This job">
+    <div class="in">
+      <div id="role"></div>
+      <p id="jobStatus" role="status">Open a job posting, then analyse it.</p>
+      <div id="progress" class="progress" hidden></div>
+      <div class="actions">
+        <button type="button" id="analyse" class="pill">Analyse job</button>
+        <button type="button" id="customise" class="pill main" hidden>Customise CV</button>
+        <button type="button" id="stop" class="pill red" hidden>Stop</button>
+      </div>
     </div>
-    <details id="pasteBox" class="paste">
-      <summary>Paste the job description</summary>
-      <label for="pasted">For a link career-ops cannot open. Customise CV then uses this text.</label>
-      <textarea id="pasted" rows="6"></textarea>
+    <details id="pasteBox">
+      <summary class="row go"><span class="t">Paste the job description</span></summary>
+      <div class="paste">
+        <label for="pasted">For a link career-ops cannot open. Customise CV then uses this text.</label>
+        <textarea id="pasted" rows="6"></textarea>
+      </div>
     </details>
-    <p id="usingCv" class="using" hidden>Using <strong id="usingName"></strong> <button type="button" id="openCv" class="link">Open</button> <button type="button" id="customCv" class="link" hidden></button> <button type="button" id="mainCv" class="link">Use my main CV</button></p>
   </section>
-  <button id="fill" class="primary">Fill this page</button>
-  <p id="status" role="status">Open a job application form, then press Fill. You always press Submit yourself.</p>
+
+  <section id="usingCv" hidden>
+    <h2 class="label">CV for this job</h2>
+    <div class="group">
+      <div class="row"><span class="t"><span id="usingName"></span><small id="usingKind"></small></span><button type="button" id="openCv" class="blue">Preview</button></div>
+      <button type="button" id="customCv" class="row blue" hidden></button>
+      <button type="button" id="mainCv" class="row blue">Use my original CV</button>
+    </div>
+  </section>
+
   <section id="results"></section>
 
-  <details id="setup">
-    <summary>My profile</summary>
-    <form id="profile">
-      <label>First name <input name="firstName" autocomplete="given-name" required></label>
-      <label>Last name <input name="lastName" autocomplete="family-name" required></label>
-      <label>Preferred name <input name="preferredName"></label>
-      <label>Email <input name="email" type="email" required></label>
-      <label>Phone, with country code <input name="phone" type="tel" placeholder="+44 7700 900123"></label>
-      <label>Country <input name="country" placeholder="United Kingdom"></label>
-      <label>City and country <input name="location" placeholder="London, United Kingdom"></label>
-      <label>Street address <input name="address" autocomplete="street-address"></label>
-      <label>Postcode <input name="postcode"></label>
-      <label>County, state or region <input name="region"></label>
-      <label>LinkedIn URL <input name="linkedin" type="url"></label>
-      <label>GitHub URL <input name="github" type="url"></label>
-      <label>Website URL <input name="website" type="url"></label>
-      <label>Current company <input name="company"></label>
-      <label>Skills, separated by commas <input name="skills" placeholder="Python, SQL"></label>
-      <h2>Work history, newest first</h2>
-      <div id="jobs"></div>
-      <button type="button" id="jobsAdd">Add a job</button>
-      <h2>Education, newest first</h2>
-      <div id="education"></div>
-      <button type="button" id="educationAdd">Add a school</button>
-      <label>CV (PDF) <input id="cv" type="file" accept="application/pdf"></label>
-      <p id="cvName"></p>
-      <label class="check"><input name="useAi" type="checkbox"> Draft open questions with Claude. This sends your profile, CV and the job advert to the Claude API.</label>
-      <button>Save profile</button>
-    </form>
-  </details>
-  <details>
-    <summary>Saved answers</summary>
-    <ul id="saved"></ul>
-  </details>
-  <details>
-    <summary>n8n connection</summary>
-    <label>n8n token <input id="token" type="password" autocomplete="off"></label>
-  </details>
+  <h2 class="label">Settings</h2>
+  <div class="group icons">
+    <button type="button" class="row go" data-open="original"><span class="ic cv" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5"/></svg></span><span class="t">My original CV</span></button>
+    <button type="button" class="row go" data-open="answers"><span class="ic said" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v11h-8l-4 4v-4H4zM8 9h8M8 12h5"/></svg></span><span class="t">Saved answers</span><span id="savedCount" class="v"></span></button>
+    <button type="button" class="row go" data-open="n8n"><span class="ic link" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span><span class="t">n8n connection</span></button>
+  </div>
 </main>
+
+<div id="dock" class="glass" data-lens="34">
+  <p id="status" role="status">Open a job application form, then press Fill. You always press Submit yourself.</p>
+  <button type="button" id="fill" class="pill main wide">Fill this page</button>
+</div>
+
+<section id="setup" class="page sub" aria-label="My profile" inert>
+  <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>My profile</h1></div>
+  <p id="setupNote" class="foot">Add your name and email, then save. Fill needs them.</p>
+  <form id="profile">
+    <div class="group">
+      <label class="row"><span class="t">First name</span><input name="firstName" autocomplete="given-name" required></label>
+      <label class="row"><span class="t">Last name</span><input name="lastName" autocomplete="family-name" required></label>
+      <label class="row"><span class="t">Preferred name</span><input name="preferredName" placeholder="Optional"></label>
+      <label class="row"><span class="t">Email</span><input name="email" type="email" required></label>
+      <label class="row"><span class="t">Phone</span><input name="phone" type="tel" placeholder="+44 7700 900123"></label>
+      <label class="row"><span class="t">Country</span><input name="country" placeholder="United Kingdom"></label>
+      <label class="row"><span class="t">City, country</span><input name="location" placeholder="London, United Kingdom"></label>
+      <label class="row"><span class="t">Street address</span><input name="address" autocomplete="street-address"></label>
+      <label class="row"><span class="t">Postcode</span><input name="postcode"></label>
+      <label class="row"><span class="t">County, state or region</span><input name="region"></label>
+    </div>
+    <h2 class="label">Links and skills</h2>
+    <div class="group">
+      <label class="row"><span class="t">LinkedIn</span><input name="linkedin" type="url" placeholder="https://"></label>
+      <label class="row"><span class="t">GitHub</span><input name="github" type="url" placeholder="https://"></label>
+      <label class="row"><span class="t">Website</span><input name="website" type="url" placeholder="https://"></label>
+      <label class="row"><span class="t">Current company</span><input name="company"></label>
+      <label class="row"><span class="t">Skills</span><input name="skills" placeholder="Python, SQL"></label>
+    </div>
+    <p class="foot">Separate skills with commas.</p>
+    <h2 class="label">Work history, newest first</h2>
+    <div id="jobs"></div>
+    <div class="group"><button type="button" id="jobsAdd" class="row blue">Add a job</button></div>
+    <h2 class="label">Education, newest first</h2>
+    <div id="education"></div>
+    <div class="group"><button type="button" id="educationAdd" class="row blue">Add a school</button></div>
+    <h2 class="label">Open questions</h2>
+    <div class="group"><label class="row check"><span class="t">Draft open questions with Claude</span><input name="useAi" type="checkbox"></label></div>
+    <p class="foot">This sends your profile, CV and the job advert to the Claude API.</p>
+    <button class="pill main wide">Save profile</button>
+  </form>
+</section>
+
+<section id="original" class="page sub" aria-label="My original CV" inert>
+  <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>My original CV</h1></div>
+  <div class="group">
+    <div class="row"><p id="cvName" class="t" role="status">None saved yet.</p></div>
+    <button type="button" id="previewOriginal" class="row blue" hidden>Preview original CV</button>
+    <label class="row blue press">Choose a PDF<input id="cv" class="unseen" type="file" accept="application/pdf"></label>
+  </div>
+  <p class="foot">Fill uses it for every job without a customised CV.</p>
+</section>
+
+<section id="answers" class="page sub" aria-label="Saved answers" inert>
+  <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>Saved answers</h1></div>
+  <ul id="saved" class="group"></ul>
+  <p class="foot">Fill reuses an answer when a form asks exactly the same question.</p>
+</section>
+
+<section id="n8n" class="page sub" aria-label="n8n connection" inert>
+  <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>n8n connection</h1></div>
+  <div class="group"><label class="row"><span class="t">n8n token</span><input id="token" type="password" autocomplete="off" placeholder="Paste it here"></label></div>
+  <p id="tokenStatus" class="foot" role="status">Analyse job and Customise CV run through n8n on this computer.</p>
+</section>
+
 <template id="jobsRow">
-  <fieldset>
-    <legend>Job</legend>
-    <label>Job title <input data-key="title" required></label>
-    <label>Company <input data-key="company" required></label>
-    <label>Location <input data-key="location"></label>
-    <label>From <input data-key="from" type="month" required></label>
-    <label>To <input data-key="to" type="month"></label>
-    <label class="check"><input data-key="current" type="checkbox"> I work here now</label>
-    <label>What you did <textarea data-key="description" rows="4"></textarea></label>
-    <button type="button">Remove this job</button>
+  <fieldset class="group">
+    <legend class="unseen">Job</legend>
+    <label class="row"><span class="t">Job title</span><input data-key="title" required></label>
+    <label class="row"><span class="t">Company</span><input data-key="company" required></label>
+    <label class="row"><span class="t">Location</span><input data-key="location"></label>
+    <label class="row"><span class="t">From</span><input data-key="from" type="month" required></label>
+    <label class="row"><span class="t">To</span><input data-key="to" type="month"></label>
+    <label class="row check"><span class="t">I work here now</span><input data-key="current" type="checkbox"></label>
+    <label class="row stack">What you did <textarea data-key="description" rows="4"></textarea></label>
+    <button type="button" class="row red">Remove this job</button>
   </fieldset>
 </template>
 <template id="educationRow">
-  <fieldset>
-    <legend>School</legend>
-    <label>School or university <input data-key="school" required></label>
-    <label>Degree <input data-key="degree" placeholder="Bachelor's Degree"></label>
-    <label>Field of study <input data-key="field"></label>
-    <label>Grade <input data-key="grade"></label>
-    <label>First year <input data-key="from" inputmode="numeric" pattern="\d{4}" placeholder="2021"></label>
-    <label>Last year <input data-key="to" inputmode="numeric" pattern="\d{4}" placeholder="2024"></label>
-    <button type="button">Remove this school</button>
+  <fieldset class="group">
+    <legend class="unseen">School</legend>
+    <label class="row"><span class="t">School or university</span><input data-key="school" required></label>
+    <label class="row"><span class="t">Degree</span><input data-key="degree" placeholder="Bachelor's Degree"></label>
+    <label class="row"><span class="t">Field of study</span><input data-key="field"></label>
+    <label class="row"><span class="t">Grade</span><input data-key="grade"></label>
+    <label class="row"><span class="t">First year</span><input data-key="from" inputmode="numeric" pattern="\d{4}" placeholder="2021"></label>
+    <label class="row"><span class="t">Last year</span><input data-key="to" inputmode="numeric" pattern="\d{4}" placeholder="2024"></label>
+    <button type="button" class="row red">Remove this school</button>
   </fieldset>
 </template>
 <script type="module" src="panel.js"></script>
+<script type="module" src="glass.js"></script>
 </html>
