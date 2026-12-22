@@ -7,7 +7,7 @@ Supported: Greenhouse, Lever, Ashby and Workday. Other sites use a generic scann
 ## Set up
 
 1. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select the `extension` folder.
-2. Click the extension icon, fill in **My profile** and save. Add your CV as a PDF under **My original CV**.
+2. Click the extension icon, fill in **My profile** and save. Later, open it from your name at the top. Add your CV as a PDF under **My original CV**.
 3. Open an application form and press **Fill this page**.
 
 This works without AI. Anything it cannot answer is listed under "Needs you"; answers you give there are remembered for that exact question.
@@ -50,6 +50,8 @@ Both buttons need n8n running on this computer with the webhooks workflow active
 | `extension/engine.js` | Reads and fills the form on the page |
 | `extension/match.js` | Decides where each answer comes from |
 | `extension/panel.js` | Side panel |
+| `extension/glass.js` | Glass effect on the floating controls |
+| `extension/fonts/` | Inter, under the SIL Open Font License |
 | `extension/job.js` | Talks to n8n for the job buttons |
 | `server/server.js` | Local backend that calls Claude |
 

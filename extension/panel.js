@@ -10,6 +10,22 @@ const make = (tag, props, ...kids) => {
   return el;
 };
 
+// ---- pages, as in iOS Settings ----
+let opener; // the row that opened the page, so Back returns focus to it
+function openPage(id) {
+  for (const page of document.querySelectorAll('.sub')) {
+    page.classList.toggle('open', page.id === id);
+    page.inert = page.id !== id;
+  }
+  document.body.classList.toggle('pushed', !!id);
+  $('root').inert = $('dock').inert = !!id;
+  if (id) $(id).scrollTop = 0;
+  (id ? $(id).querySelector('.back') : opener)?.focus({ preventScroll: true });
+}
+for (const row of document.querySelectorAll('[data-open]')) row.onclick = () => openPage((opener = row).dataset.open);
+for (const back of document.querySelectorAll('.back')) back.onclick = () => openPage();
+document.addEventListener('keydown', (e) => e.key === 'Escape' && document.body.classList.contains('pushed') && openPage());
+
 // ---- talking to the page ----
 let tabId;
 const run = (target, func, ...args) => chrome.scripting.executeScript({ target: { tabId, ...target }, func, args });
@@ -67,8 +83,8 @@ async function write(fields, cv) {
 async function fillPage(retried = false, note = '') {
   const data = await load();
   if (!data.profile.email) {
-    $('setup').open = true;
-    return status('Add your profile below first.');
+    openPage('setup');
+    return status('Add your profile first.');
   }
   $('results').replaceChildren();
   status('Reading the form…');
@@ -132,6 +148,7 @@ async function fillPage(retried = false, note = '') {
   }
   for (const f of unknown) if (!f.done) f.reason ??= 'Needs your answer';
   show(fields);
+  $('results').scrollIntoView();
   status(`${fields.filter((f) => f.done).length} of ${fields.length} fields filled. ${steps ? 'Check them, press Save and Continue yourself, then press Fill again on the next step.' : 'Check them, then submit yourself.'}${note}${problem}`);
 }
 
@@ -144,6 +161,7 @@ function answerForm(f) {
   input.required = true;
   input.setAttribute('aria-label', `Answer: ${f.label}`);
   return make('form', {
+    className: 'ask',
     onsubmit: async (e) => {
       e.preventDefault();
       f.values = [input.value];
@@ -155,14 +173,14 @@ function answerForm(f) {
       e.target.closest('li').replaceChildren(jump(f), make('small', {}, 'Filled and remembered for this exact question'));
       showSaved();
     },
-  }, input, make('button', {}, 'Fill and save'));
+  }, input, make('button', { className: 'pill' }, 'Fill and save'));
 }
 
 function show(fields) {
   const missed = fields.filter((f) => !f.done).sort((a, b) => b.required - a.required);
   const done = fields.filter((f) => f.done);
   const canAnswer = (f) => f.type !== 'file' && !f.multiple && !f.entry && f.type !== 'date' && f.label && !isConsent(f);
-  const section = (title, list, row) => (list.length ? [make('h2', {}, `${title} (${list.length})`), make('ul', {}, ...list.map((f) => make('li', {}, ...row(f))))] : []);
+  const section = (title, list, row) => (list.length ? [make('h2', { className: 'label' }, `${title} (${list.length})`), make('ul', { className: 'group' }, ...list.map((f) => make('li', { className: 'row stack' }, ...row(f))))] : []);
   $('results').replaceChildren(
     ...section('Needs you', missed, (f) => [jump(f), make('small', {}, `${f.required ? 'Required. ' : ''}${f.reason}`), ...(canAnswer(f) ? [answerForm(f)] : [])]),
     ...section('Filled', done, (f) => [jump(f), make('small', {}, `From: ${f.source}`)]),
@@ -171,9 +189,12 @@ function show(fields) {
 
 async function showSaved() {
   const { saved } = await load();
+  $('savedCount').textContent = Object.keys(saved).length || '';
   $('saved').replaceChildren(
-    ...(Object.keys(saved).length ? [] : [make('li', {}, 'None yet. Answer a question under "Needs you" to save it.')]),
-    ...Object.entries(saved).map(([q, v]) => make('li', {}, q, make('small', {}, v.join(', ')), make('button', {
+    ...(Object.keys(saved).length ? [] : [make('li', { className: 'row' }, 'None yet. Answer a question under "Needs you" to save it.')]),
+    ...Object.entries(saved).map(([q, v]) => make('li', { className: 'row' }, make('span', { className: 't' }, q, make('small', {}, v.join(', '))), make('button', {
+      className: 'red',
+      ariaLabel: `Delete the answer to: ${q}`,
       onclick: async () => {
         const now = (await load()).saved;
         delete now[q];
@@ -188,16 +209,25 @@ async function showSaved() {
 const n8n = { fetch: (...a) => fetch(...a), storage: chrome.storage.local };
 let here; // the active tab's link
 let shown; // the job on screen: always this tab's
+let ringFor; // the score last drawn, so polling does not replay the ring
 const fresh = { line: 'Open a job posting, then analyse it or customise your CV for it.', role: null, showCustomise: true, busy: false, warning: '' };
 // Each link keeps its own job: another link's updates wait until its tab is shown.
 function showJob(v, job) {
   if (job?.url && !jobFor({ [job.url]: job }, here)) return;
   shown = job;
-  $('jobStatus').textContent = v.line;
   const r = v.role;
+  // The card already names the job.
+  $('jobStatus').textContent = r ? v.line.replace(`${r.company}, ${r.title}: `, '') : v.line;
   const dial = (score) => {
-    const el = make('div', { className: `dial${score >= CUT_OFF ? ' go' : ''}`, role: 'img', ariaLabel: `Score ${score} of 5` }, make('b', {}, String(score)), make('small', {}, 'of 5'));
-    el.style.setProperty('--p', String(Math.min(100, Math.max(0, (score / 5) * 100))));
+    const el = make('div', { className: `dial${score >= CUT_OFF ? ' go-ahead' : ''}`, role: 'img', ariaLabel: `Score ${score} of 5` });
+    // The radius makes the circle 100 long, so the dash is a percentage.
+    el.innerHTML = '<svg viewBox="-20.5 -20.5 41 41"><circle r="15.915"/><circle r="15.915"/></svg>';
+    el.append(make('b', {}, String(score)), make('small', {}, 'of 5'));
+    const draw = () => el.style.setProperty('--p', String(Math.min(100, Math.max(0, (score / 5) * 100))));
+    const key = `${here} ${score}`;
+    if (key === ringFor) draw();
+    else requestAnimationFrame(() => requestAnimationFrame(draw));
+    ringFor = key;
     return el;
   };
   $('role').replaceChildren(
@@ -209,6 +239,7 @@ function showJob(v, job) {
   // While a job runs, Stop replaces the buttons.
   $('customise').hidden = !v.showCustomise || v.busy;
   $('analyse').hidden = v.busy;
+  $('analyse').textContent = r ? 'Analyse again' : 'Analyse job';
   $('stop').hidden = $('progress').hidden = !v.busy;
   $('pasteBox').hidden = v.busy;
   $('analyse').disabled = $('customise').disabled = v.busy;
@@ -242,8 +273,10 @@ async function showCv() {
   const custom = !!using && using !== data.cv;
   const newest = newestCv(data.jobs);
   $('usingCv').hidden = !newest && !data.cv;
-  $('usingName').textContent = custom ? using.name : data.cv ? `${data.cv.name} (your original CV)` : 'none saved';
-  $('openCv').hidden = $('mainCv').hidden = !custom;
+  $('usingName').textContent = using?.name ?? 'None saved';
+  $('usingKind').textContent = custom ? `Customised for ${using.company || 'this job'}` : using ? 'Your original CV' : 'Add one under My original CV';
+  $('openCv').hidden = !using;
+  $('mainCv').hidden = !custom;
   $('customCv').hidden = custom || !newest;
   $('previewOriginal').hidden = !data.cv;
   if (data.cv) $('cvName').textContent = `Saved: ${data.cv.name}`;
@@ -281,7 +314,7 @@ $('cv').onchange = async (e) => {
 $('mainCv').onclick = () => useMainCv(chrome.storage.local, here);
 $('token').onchange = async (e) => {
   await saveToken(chrome.storage.local, e.target.value);
-  $('jobStatus').textContent = 'Token saved.';
+  $('tokenStatus').textContent = 'Token saved.';
 };
 
 // ---- profile ----
@@ -307,17 +340,23 @@ $('profile').onsubmit = async (e) => {
   for (const list of ['jobs', 'education'])
     profile[list] = [...$(list).children].map((row) => Object.fromEntries([...row.querySelectorAll('[data-key]')].map((i) => [i.dataset.key, i.type === 'checkbox' ? i.checked : i.value.trim()])));
   await chrome.storage.local.set({ profile });
-  $('setup').open = false;
+  showMe(profile);
+  openPage();
   status('Profile saved.');
 };
+
+function showMe(p) {
+  const first = p.preferredName || p.firstName;
+  $('initials').textContent = [first, p.lastName].map((n) => n?.[0] ?? '').join('').toUpperCase();
+  $('hello').textContent = [first, p.lastName].filter(Boolean).join(' ') || 'Add your profile';
+  $('setupNote').hidden = !!p.email;
+}
 
 const { profile } = await load();
 for (const i of $('profile').elements) if (i.name in profile) i.type === 'checkbox' ? (i.checked = profile[i.name]) : (i.value = profile[i.name]);
 for (const list of ['jobs', 'education']) for (const row of profile[list] ?? []) addRow(list, row);
-const first = profile.preferredName || profile.firstName;
-$('initials').textContent = [first, profile.lastName].map((n) => n?.[0] ?? '').join('').toUpperCase();
-if (first) $('hello').textContent = `${first}'s job search`;
-$('setup').open = !profile.email;
+showMe(profile);
+if (!profile.email) openPage('setup');
 showSaved();
 $('token').value = (await chrome.storage.local.get('n8nToken')).n8nToken ?? '';
 // The single job and CV kept before jobs were stored per link.
