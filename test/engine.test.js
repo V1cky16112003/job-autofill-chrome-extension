@@ -64,3 +64,29 @@ test('reads the question above a "Yes" box, and skips a form that is still hidde
   await page.evaluate(() => (document.forms[0].style.display = 'none'));
   assert.deepEqual(await labels(), []);
 });
+
+test('Ashby education: each box gets its own label, and a school is chosen by its name line', async (t) => {
+  const browser = await chromium.launch({ channel: 'chromium' });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('**/*', (r) => r.fulfill({ contentType: 'text/html', body: `<div id="form"><div data-field-path="edu">
+    <label class="ashby-application-form-question-title">Education History</label>
+    <div><label>School</label><div><input id="sc" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="res"></div></div>
+    <div id="res" role="listbox"></div>
+    <div><label for="dg">Degree</label><input id="dg"></div>
+    <div><label>Start Date</label><div><div><select id="m"><option value="">Month...</option><option>January</option></select></div>
+      <div><select id="y"><option value="">Year...</option><option>2024</option><option>2023</option></select></div></div></div>
+    </div></div>
+    <script>
+      sc.oninput = () => { sc.setAttribute('aria-expanded', !!sc.value);
+        res.innerHTML = sc.value ? '<div role="option"><span>Imperial Valley College</span><br>United States</div><div role="option"><span>Imperial College London</span><br>United Kingdom<br>imperial.ac.uk</div>' : ''; };
+      res.onclick = (e) => { sc.value = e.target.closest('[role=option]').querySelector('span').textContent; res.innerHTML = ''; sc.setAttribute('aria-expanded', false); };
+    </script>` }));
+  await page.goto('https://jobs.ashbyhq.com/x/y/application');
+  await page.addScriptTag({ path: path.resolve(import.meta.dirname, '../extension/engine.js') });
+  const fields = await page.evaluate(() => jobFill.scan());
+  assert.deepEqual(fields.map((f) => [f.label, f.type]), [['School', 'combo'], ['Degree', 'text'], ['Start Date Month...', 'select'], ['Start Date Year...', 'select']]);
+  const done = await page.evaluate(() => jobFill.fill([{ id: 0, values: ['Imperial College London'] }, { id: 3, values: ['2023'] }]));
+  assert.deepEqual(done, { 0: true, 3: true });
+  assert.deepEqual(await page.evaluate(() => [sc.value, y.value]), ['Imperial College London', '2023']);
+});

@@ -241,10 +241,12 @@ async function showCv() {
   const using = activeCv(data, here);
   const custom = !!using && using !== data.cv;
   const newest = newestCv(data.jobs);
-  $('usingCv').hidden = !newest;
-  $('usingName').textContent = custom ? using.name : data.cv ? `${data.cv.name} (your main CV)` : 'none saved';
+  $('usingCv').hidden = !newest && !data.cv;
+  $('usingName').textContent = custom ? using.name : data.cv ? `${data.cv.name} (your original CV)` : 'none saved';
   $('openCv').hidden = $('mainCv').hidden = !custom;
-  $('customCv').hidden = custom;
+  $('customCv').hidden = custom || !newest;
+  $('previewOriginal').hidden = !data.cv;
+  if (data.cv) $('cvName').textContent = `Saved: ${data.cv.name}`;
   $('customCv').textContent = `Use the custom CV for ${newest?.cv.company || 'the analysed job'}`;
 }
 // Shows this tab's job where it was left, or a fresh card for a link never analysed.
@@ -260,10 +262,21 @@ chrome.tabs.onActivated.addListener(() => showTab());
 chrome.tabs.onUpdated.addListener((id, changes) => changes.url && showTab());
 chrome.windows?.onFocusChanged.addListener(() => showTab());
 $('customCv').onclick = () => useCustomCv(chrome.storage.local, here);
-$('openCv').onclick = async () => {
-  const cv = activeCv(await load(), here);
+const openPdf = (cv) => {
   const bytes = Uint8Array.from(atob(cv.base64), (c) => c.charCodeAt(0));
   chrome.tabs.create({ url: URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })) });
+};
+$('openCv').onclick = async () => openPdf(activeCv(await load(), here));
+$('previewOriginal').onclick = async () => openPdf((await load()).cv);
+$('cv').onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    if (file.size > 10 * 1024 * 1024) throw new Error('That CV is over 10 MB.');
+    const url = await new Promise((ok, no) => Object.assign(new FileReader(), { onload() { ok(this.result); }, onerror() { no(this.error); } }).readAsDataURL(file));
+    await chrome.storage.local.set({ cv: { name: file.name, base64: url.split(',')[1] } });
+  } catch (err) { $('cvName').textContent = `Not saved: ${err.message}`; }
+  e.target.value = '';
 };
 $('mainCv').onclick = () => useMainCv(chrome.storage.local, here);
 $('token').onchange = async (e) => {
@@ -293,23 +306,14 @@ $('profile').onsubmit = async (e) => {
   const profile = Object.fromEntries([...form.elements].filter((i) => i.name).map((i) => [i.name, i.type === 'checkbox' ? i.checked : i.value.trim()]));
   for (const list of ['jobs', 'education'])
     profile[list] = [...$(list).children].map((row) => Object.fromEntries([...row.querySelectorAll('[data-key]')].map((i) => [i.dataset.key, i.type === 'checkbox' ? i.checked : i.value.trim()])));
-  const update = { profile };
-  const file = $('cv').files[0];
-  if (file) {
-    if (file.size > 10 * 1024 * 1024) return status('That CV is over 10 MB.');
-    const url = await new Promise((ok, no) => Object.assign(new FileReader(), { onload() { ok(this.result); }, onerror: no }).readAsDataURL(file));
-    update.cv = { name: file.name, base64: url.split(',')[1] };
-    $('cvName').textContent = `Saved CV: ${file.name}`;
-  }
-  await chrome.storage.local.set(update);
+  await chrome.storage.local.set({ profile });
   $('setup').open = false;
   status('Profile saved.');
 };
 
-const { profile, cv } = await load();
+const { profile } = await load();
 for (const i of $('profile').elements) if (i.name in profile) i.type === 'checkbox' ? (i.checked = profile[i.name]) : (i.value = profile[i.name]);
 for (const list of ['jobs', 'education']) for (const row of profile[list] ?? []) addRow(list, row);
-if (cv) $('cvName').textContent = `Saved CV: ${cv.name}`;
 const first = profile.preferredName || profile.firstName;
 $('initials').textContent = [first, profile.lastName].map((n) => n?.[0] ?? '').join('').toUpperCase();
 if (first) $('hello').textContent = `${first}'s job search`;

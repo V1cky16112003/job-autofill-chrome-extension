@@ -14,6 +14,7 @@
   <section id="job" class="card" aria-label="This job">
     <div id="role"></div>
     <p id="jobStatus" role="status">Open a job posting, then analyse it.</p>
+    <button type="button" id="openCv" class="link" hidden>Preview CV</button>
     <div id="progress" class="progress" hidden></div>
     <div class="actions">
       <button id="analyse" class="act">Analyse job</button>
@@ -25,12 +26,18 @@
       <label for="pasted">For a link career-ops cannot open. Customise CV then uses this text.</label>
       <textarea id="pasted" rows="6"></textarea>
     </details>
-    <p id="usingCv" class="using" hidden>Using <strong id="usingName"></strong> <button type="button" id="openCv" class="link">Open</button> <button type="button" id="customCv" class="link" hidden></button> <button type="button" id="mainCv" class="link">Use my main CV</button></p>
+    <p id="usingCv" class="using" hidden>Using <strong id="usingName"></strong> <button type="button" id="customCv" class="link" hidden></button> <button type="button" id="mainCv" class="link">Use my original CV</button></p>
   </section>
   <button id="fill" class="primary">Fill this page</button>
   <p id="status" role="status">Open a job application form, then press Fill. You always press Submit yourself.</p>
   <section id="results"></section>
 
+  <details id="original">
+    <summary>My original CV</summary>
+    <p id="cvName" role="status">None saved yet.</p>
+    <button type="button" id="previewOriginal" class="link" hidden>Preview original CV</button>
+    <label>Choose a PDF. Fill uses it for every job without a customised CV. <input id="cv" type="file" accept="application/pdf"></label>
+  </details>
   <details id="setup">
     <summary>My profile</summary>
     <form id="profile">
@@ -55,8 +62,6 @@
       <h2>Education, newest first</h2>
       <div id="education"></div>
       <button type="button" id="educationAdd">Add a school</button>
-      <label>CV (PDF) <input id="cv" type="file" accept="application/pdf"></label>
-      <p id="cvName"></p>
       <label class="check"><input name="useAi" type="checkbox"> Draft open questions with Claude. This sends your profile, CV and the job advert to the Claude API.</label>
       <button>Save profile</button>
     </form>

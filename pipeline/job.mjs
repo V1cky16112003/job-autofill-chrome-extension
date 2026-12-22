@@ -114,15 +114,24 @@ const cvPdf = (config, key) => join(config.dataDir, 'output', `cv-${key}.pdf`);
 
 // This run's CV among the PDFs written to `dirs` since `since`. Jobs run side by side, so another job's
 // PDF must never be taken: career-ops names a CV after its report number ("129-acme-cv-…pdf").
-function madePdf(dirs, since, skip, report) {
+// shortcut: an unnumbered PDF from another job running now cannot be told apart; have career-ops print its path if that happens.
+function madePdf(config, key, dirs, since, report) {
+  const skip = cvPdf(config, key);
+  // Numbers of the reports written for other links.
+  const others = new Set(reportNames(config).filter((n) => {
+    const { url } = readReport(config, n);
+    return URL.canParse(url) && keyFor(config, url) !== key;
+  }).map((n) => parseInt(n, 10)));
+  const foreign = (name) => /^cv-[0-9a-f]{16}\.pdf$/.test(name) || (/^\d+-/.test(name) && others.has(parseInt(name, 10)));
   const made = [];
-  for (const dir of dirs) {
+  // dataDir may be the career-ops clone itself: the same folder must not count its PDFs twice.
+  for (const dir of new Set(dirs.map((d) => resolve(d)))) {
     let names;
     try { names = readdirSync(dir); } catch { continue; }
     for (const name of names) {
       const path = join(dir, name);
       // The .ats.pdf is a text variant, not the CV to upload.
-      if (/\.pdf$/i.test(name) && !/\.ats\.pdf$/i.test(name) && resolve(path) !== resolve(skip) && statSync(path).mtimeMs >= since) made.push({ path, name });
+      if (/\.pdf$/i.test(name) && !/\.ats\.pdf$/i.test(name) && !foreign(name) && resolve(path) !== resolve(skip) && statSync(path).mtimeMs >= since) made.push({ path, name });
     }
   }
   const own = made.filter((f) => report && f.name.startsWith(`${report}-`));
@@ -155,7 +164,7 @@ export async function makeCv(config, deps, url, { jobText } = {}) {
   // pdf mode may have scored the role on the way; its report number names the PDF.
   const role = (saved?.status === 'scored' ? saved : reportFor(config, key, url)) ?? saved
     ?? { key, url, status: 'unscored', company: '', title: '', score: null, verdict: '', gaps: [], report: null, reason: '', cv: null };
-  const made = madePdf([join(config.dataDir, 'output'), shared], since, pdf, role.report?.match(/^reports\/(\d+)-/)?.[1]);
+  const made = madePdf(config, key, [join(config.dataDir, 'output'), shared], since, role.report?.match(/^reports\/(\d+)-/)?.[1]);
   if (!made) throw new Error(`career-ops made no PDF: ${text.trim().slice(0, 300)}`);
   const bytes = readFileSync(made);
   if (bytes.subarray(0, 4).toString() !== '%PDF') throw new Error(`${made} is not a PDF.`);

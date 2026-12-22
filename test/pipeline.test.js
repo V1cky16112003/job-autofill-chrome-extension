@@ -981,6 +981,13 @@ test('a CV runs career-ops pdf, and its PDF is copied to career-ops/output', asy
   assert.equal(readFileSync(join(config.dataDir, role.cv.path), 'utf8'), pdf);
 });
 
+test('a CV is found when the data folder is the career-ops clone itself', async (t) => {
+  const s = cvSetup(t, { made: { 'cv-x.pdf': 'ops' } });
+  s.config.dataDir = s.fakeOps;
+  const role = await makeCv(s.config, s.deps, 'https://acme.example/jobs/same');
+  assert.equal(role.cv.name, 'cv-x.pdf');
+});
+
 test('a PDF career-ops writes straight into career-ops/output is used', async (t) => {
   const { config, deps, fakeOps } = cvSetup(t, { made: { '007-acme-cv-vignesh-2026-01-05.pdf': 'ops' } });
   const role = await makeCv(config, deps, url);
@@ -1077,6 +1084,14 @@ test('side by side, a CV job takes only the PDF named after its own report', asy
 
   const unclear = cvSetup(t, { made: { 'a.pdf': 'data', 'b.pdf': 'data' } });
   await assert.rejects(makeCv(unclear.config, unclear.deps, url), /several PDFs.*report 007/);
+});
+
+test('a run that makes no PDF never takes one from another job', async (t) => {
+  const s = cvSetup(t, { made: { '008-beta-cv-x.pdf': 'ops', 'cv-0123456789abcdef.pdf': 'ops' } });
+  s.config.dataDir = s.fakeOps;
+  mkdirSync(join(s.fakeOps, 'reports'), { recursive: true });
+  writeFileSync(join(s.fakeOps, 'reports', '008-beta-2026-01-05.md'), report('https://beta.example/jobs/8'));
+  await assert.rejects(makeCv(s.config, s.deps, 'https://acme.example/jobs/empty'), /made no PDF/);
 });
 
 test('without git sync, two clicks run at the same time', async (t) => {

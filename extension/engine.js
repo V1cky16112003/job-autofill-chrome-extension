@@ -47,6 +47,12 @@ globalThis.jobFill ??= (() => {
     const legend = /^(radio|checkbox)$/.test(el.type) && text(el.closest('fieldset')?.querySelector('legend'));
     if (legend) return legend;
     const q = site.question && el.closest(site.question);
+    // One question holding several boxes (Ashby's Education: School, Degree, Start Date Month…): name each box, not the question.
+    if (q && q.querySelectorAll('input:not([type=checkbox]):not([type=radio]), select, textarea').length > 1) {
+      const own = ownLabel(el) || groupLabel(els);
+      const hint = el.tagName === 'SELECT' && !el.options[0]?.value ? text(el.options[0]) : '';
+      if (own) return `${own} ${hint}`.trim();
+    }
     const title = q && text(q.querySelector(site.title));
     if (title) return title;
     const button = el.type === 'file' && /^(attach|upload|browse|choose|select|add)?( a| your)?( files?)?$/.test(norm(ownLabel(el)));
@@ -198,8 +204,10 @@ globalThis.jobFill ??= (() => {
     const bare = (o) => norm(text(o).replace(/\s*\(?\+\d+\)?$/, '')); // "United Kingdom+44"
     const parts = (s) => s.split(',');
     const place = (s) => `${norm(parts(s)[0])}|${country(parts(s).at(-1))}`;
+    // Ashby's school results add the country and web address on lines below the name.
+    const first = (o) => norm((o.innerText ?? '').split('\n')[0]);
     return (
-      options.find((o) => norm(text(o)) === w || country(bare(o)) === country(wanted)) ??
+      options.find((o) => norm(text(o)) === w || country(bare(o)) === country(wanted) || first(o) === w) ??
       (wanted.includes(',') ? options.find((o) => place(text(o)) === place(wanted)) : undefined)
     );
   }
