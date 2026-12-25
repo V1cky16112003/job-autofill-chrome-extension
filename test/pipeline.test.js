@@ -502,6 +502,32 @@ test('runs once a day across machines', async (t) => {
   assert.equal(calls.claude, 1);
 });
 
+const flip = async ({ config, deps }, on) => {
+  request(config, 'd1', { action: on ? 'daily-on' : 'daily-off', url: undefined, jobText: undefined });
+  assert.equal((await runJob(config, deps, 'd1')).state, 'done');
+  assert.equal(getStatus(config, 'daily').daily, on);
+};
+
+test('the daily switch is on at first, and off means no scan, no Claude and no email', async (t) => {
+  const s = dailySetup(t);
+  assert.equal(getStatus(s.config, 'daily').daily, true);
+  await flip(s, false);
+  assert.equal((await daily(s.config, s.deps)).send, false);
+  assert.deepEqual([s.calls.claude, s.calls.sh.includes('scan.mjs')], [0, false]);
+  await flip(s, true);
+  assert.equal((await daily(s.config, s.deps)).send, true);
+});
+
+test('switching off during a run stops before the next role, and on again carries on at once', async (t) => {
+  const s = dailySetup(t, { rows: [historyRow(1), historyRow(2)], onClaude: async () => { if (s.calls.claude === 1) await flip(s, false); } });
+  assert.equal((await daily(s.config, s.deps)).send, false);
+  assert.equal(s.calls.claude, 1);
+  await flip(s, true);
+  assert.equal((await daily(s.config, s.deps)).send, true);
+  assert.equal(new Set(s.calls.scored).size, 2);
+  assert.equal(s.calls.claude, 2);
+});
+
 test('a rejected claim push backs off', async (t) => {
   const s = dailySetup(t, { git: { ...remote, push: { code: 1, stdout: 'rejected' } } });
   const sh = s.deps.sh;

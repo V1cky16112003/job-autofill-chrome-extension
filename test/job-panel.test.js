@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { activeCv, analyseJob, customiseJob, cvNote, linkedInAdvert, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv, view } from '../extension/job.js';
+import { activeCv, analyseJob, customiseJob, cvNote, dailyScan, linkedInAdvert, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv, view } from '../extension/job.js';
 
 const MAIN = { name: 'main.pdf', base64: 'bWFpbg==' };
 const role = (over) => ({ status: 'scored', company: 'Acme', title: 'Analyst', score: 4.2, verdict: 'Good fit', gaps: ['dbt'], reason: '', ...over });
@@ -301,6 +301,20 @@ test('Stop posts a stop request with the token', async () => {
   await stopJobs(deps);
   assert.deepEqual([calls[0].url, calls[0].method, calls[0].headers['X-Pipeline-Token'], JSON.parse(calls[0].body)],
     ['http://127.0.0.1:5678/webhook/job', 'POST', 't0k', { action: 'stop' }]);
+});
+
+test('the daily switch reads its state, and a change waits until it is saved', async () => {
+  const read = setup({}, { state: 'done', daily: true });
+  assert.equal(await dailyScan(read.deps), true);
+  assert.deepEqual(read.calls.map((c) => [c.method, c.url]), [['GET', 'http://127.0.0.1:5678/webhook/job-status?id=daily']]);
+
+  const off = setup({}, { id: 'd1' }, { daily: true }, { daily: false });
+  assert.equal(await dailyScan(off.deps, false), false);
+  assert.deepEqual(JSON.parse(off.calls[0].body), { action: 'daily-off' });
+  assert.equal(off.calls.length, 3);
+
+  await assert.rejects(dailyScan(setup({}, { id: 'd1' }, { daily: true }).deps, false), /did not save/);
+  await assert.rejects(dailyScan(setup({}, { state: 'failed', message: 'No such job.' }).deps), /Update the pipeline/);
 });
 
 test('Customise CV runs on a link never analysed, sending only the pasted description', async () => {
