@@ -1,5 +1,5 @@
 import { norm, resolve, checkAnswer, isConsent, matchEntries, wrongCountry } from './match.js';
-import { activeCv, analyseJob, CUT_OFF, customiseJob, cvNote, jobFor, newestCv, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv } from './job.js';
+import { activeCv, analyseJob, CUT_OFF, customiseJob, cvNote, dailyScan, jobFor, newestCv, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv } from './job.js';
 
 const $ = (id) => document.getElementById(id);
 const status = (t) => ($('status').textContent = t);
@@ -315,7 +315,27 @@ $('mainCv').onclick = () => useMainCv(chrome.storage.local, here);
 $('token').onchange = async (e) => {
   await saveToken(chrome.storage.local, e.target.value);
   $('tokenStatus').textContent = 'Token saved.';
+  showDaily();
 };
+
+// ---- daily scan switch ----
+let dailyRetry;
+async function showDaily(on) {
+  clearTimeout(dailyRetry);
+  $('daily').disabled = true;
+  if (on !== undefined) $('dailyNote').textContent = 'Saving…';
+  try {
+    $('daily').checked = await dailyScan(n8n, on);
+    $('dailyNote').textContent = $('daily').checked ? 'Runs once a day while n8n is open' : 'Off';
+    $('daily').disabled = false;
+  } catch (e) {
+    if (on !== undefined) $('daily').checked = !on;
+    $('dailyNote').textContent = e.message;
+    // n8n may still be starting. Without a token, saving one tries again.
+    if (!e.final) dailyRetry = setTimeout(showDaily, 10000);
+  }
+}
+$('daily').onchange = (e) => showDaily(e.target.checked);
 
 // ---- profile ----
 function addRow(list, values = {}) {
@@ -363,3 +383,4 @@ $('token').value = (await chrome.storage.local.get('n8nToken')).n8nToken ?? '';
 chrome.storage.local.remove(['job', 'tailoredCv']);
 await showTab();
 resume(n8n, showJob);
+showDaily();

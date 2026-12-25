@@ -334,8 +334,14 @@ function withCv(config, status) {
   return { ...status, cv: { name: cv.name, base64: readFileSync(cvPdf(config, key)).toString('base64'), pages: cv.pages } };
 }
 
+// The panel's switch for the daily run. A file, so it outlives n8n; local, so each machine has its own.
+const dailyOffPath = (config) => join(config.spool, 'daily-off');
+export const dailyOn = (config) => !existsSync(dailyOffPath(config));
+
 export function getStatus(config, id) {
   jobId(id);
+  // Not a job (n8n's ids are numbers): the panel reads the switch through the same webhook.
+  if (id === 'daily') return { id, state: 'done', daily: dailyOn(config) };
   const failed = (message) => ({ id, state: 'failed', role: null, message, cv: null });
   let saved;
   try {
@@ -460,10 +466,16 @@ export async function runJob(config, deps, id) {
     } catch (err) {
       throw new Error(`Could not read the job request: ${err.message}`);
     }
-    if (!['analyse', 'cv', 'stop'].includes(request?.action)) throw new Error('Unknown action in the job request.');
+    if (!['analyse', 'cv', 'stop', 'daily-on', 'daily-off'].includes(request?.action)) throw new Error('Unknown action in the job request.');
     // Not behind the lock: the job it stops holds it.
     if (request.action === 'stop') {
       await stopAll(config, deps, id);
+      return writeStatus(config, id, 'done');
+    }
+    // Not behind the lock either: a daily run holds it.
+    if (request.action === 'daily-on' || request.action === 'daily-off') {
+      if (request.action === 'daily-on') rmSync(dailyOffPath(config), { force: true });
+      else writeFileSync(dailyOffPath(config), '');
       return writeStatus(config, id, 'done');
     }
 

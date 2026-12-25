@@ -89,6 +89,23 @@ test('the side panel: profile page, job card, fill, answers and CV', async (t) =
   await panel.evaluate(() => document.getElementById('mainCv').click());
   await panel.waitForFunction(() => document.getElementById('usingKind').textContent === 'Your original CV');
 
+  // The daily switch: unusable without a token, then it shows and changes what the pipeline has saved.
+  assert.equal(await panel.isDisabled('#daily'), true);
+  let dailyOn = true;
+  await ctx.route('http://127.0.0.1:5678/**', (route) => {
+    const body = route.request().postDataJSON();
+    if (body) dailyOn = body.action === 'daily-on';
+    return route.fulfill({ json: body ? { id: '1' } : { state: 'done', daily: dailyOn } });
+  });
+  await panel.evaluate(() => {
+    document.getElementById('token').value = 't0k';
+    document.getElementById('token').dispatchEvent(new Event('change'));
+  });
+  await panel.waitForSelector('#daily:enabled:checked');
+  await panel.evaluate(() => document.getElementById('daily').click());
+  await panel.waitForSelector('#daily:enabled:not(:checked)');
+  assert.equal(dailyOn, false);
+
   // The end of the list scrolls clear of the floating bar, and nothing is wider than the panel.
   const [end, dock, wide] = await panel.evaluate(() => {
     const root = document.getElementById('root');

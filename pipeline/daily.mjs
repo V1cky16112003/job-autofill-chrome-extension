@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { analyse, ClaudeUnavailable, CUT_OFF, dataRepo, replaceFile, withLock } from './job.mjs';
+import { analyse, ClaudeUnavailable, CUT_OFF, dailyOn, dataRepo, replaceFile, withLock } from './job.mjs';
 import { keyFor, readRole, writeRole } from './roles.mjs';
 
 const LIMIT = 10;
@@ -200,6 +200,13 @@ async function run(config, deps, lock) {
   let stopped = null;
   for (const url of day.picked) {
     if (readRole(config, url)) continue;
+    // Switched off during the run: let go of today's claim, so switching on again carries on at once.
+    if (!dailyOn(config)) {
+      day.heartbeat = new Date(0).toISOString();
+      writeDay(config, day);
+      await repo.push();
+      return SKIP;
+    }
     if (await lock.yield()) {
       // Clicks can take long enough to age the claim.
       if (!await ours()) return SKIP;
@@ -261,6 +268,7 @@ function errorEmail(config, deps, err) {
 }
 
 export async function daily(config, deps) {
+  if (!dailyOn(config)) return SKIP;
   try {
     return await withLock(config, {}, (lock) => (inFlight(config, deps) ? SKIP : run(config, deps, lock)));
   } catch (err) {

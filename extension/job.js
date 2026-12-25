@@ -215,6 +215,19 @@ export async function customiseJob(deps, page, show, pasted = '') {
 // Stops whatever Analyse or Customise CV is queued or running; its poll then reads "Stopped."
 export const stopJobs = (deps) => request(deps, 'job', { action: 'stop' });
 
+// Whether the daily scan is on. With `on`, switches it first and waits until the pipeline has saved it.
+export async function dailyScan(deps, on) {
+  const { wait = () => new Promise((ok) => setTimeout(ok, 1000)) } = deps;
+  if (on !== undefined) await request(deps, 'job', { action: on ? 'daily-on' : 'daily-off' });
+  for (let tries = 0; tries < 20; tries++) {
+    const { daily } = await request(deps, 'job-status?id=daily');
+    if (typeof daily !== 'boolean') throw new Error('Update the pipeline on this computer to use this switch.');
+    if (on === undefined || daily === on) return daily;
+    await wait();
+  }
+  throw new Error('n8n did not save the change. Try again.');
+}
+
 // What a tab shows for its link: the stored job, or null for a fresh card. A job still running shows as running.
 export function shownFor(jobs, url) {
   const job = jobFor(jobs, url);

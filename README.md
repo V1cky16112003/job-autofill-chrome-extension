@@ -36,6 +36,8 @@ Then tick **Draft open questions with Claude** in your profile. API use is bille
 
 Both buttons need n8n running on this computer with the webhooks workflow active. Paste the workflow's token once under **n8n connection**. The advert goes to Claude through career-ops.
 
+**Daily job scan** under Settings turns the once-a-day scan and its email on or off. n8n must be running to change it. The choice is kept on this computer. Switching off lets a scan or score already in progress finish, then stops. Switching on takes effect at the next hourly check, or when n8n next starts.
+
 ## Rules it follows
 
 - It never submits, never ticks legal agreements and never replaces text already in a field.
