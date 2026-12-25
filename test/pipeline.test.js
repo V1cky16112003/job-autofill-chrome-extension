@@ -958,7 +958,7 @@ test('a planted .git file cannot make git run a command, and is refused by name'
 });
 
 // A scored role; a stand-in career-ops folder and a fake `/career-ops pdf` that writes `made` (name -> folder).
-function cvSetup(t, { score = 3.9, made = { '007-acme-cv-vignesh-2026-01-05.pdf': 'data' }, bytes = pdf } = {}) {
+function cvSetup(t, { score = 3.9, made = { '007-acme-cv-alex-2026-01-05.pdf': 'data' }, bytes = pdf } = {}) {
   const s = setup(t, { claude: () => {
     for (const [name, where] of Object.entries(made)) {
       writeFileSync(join(where === 'data' ? s.config.dataDir : fakeOps, 'output', name), bytes);
@@ -1003,7 +1003,7 @@ test('a CV runs career-ops pdf, and its PDF is copied to career-ops/output', asy
   assert.deepEqual(calls.sh, []);
   assert.deepEqual(role.cv, { path: `output/cv-${key}.pdf`, name: 'CV - ACME x - Data Sci.pdf', pages: 1 });
   assert.deepEqual(readRole(config, url), role);
-  assert.equal(readFileSync(join(fakeOps, 'output', '007-acme-cv-vignesh-2026-01-05.pdf'), 'utf8'), pdf);
+  assert.equal(readFileSync(join(fakeOps, 'output', '007-acme-cv-alex-2026-01-05.pdf'), 'utf8'), pdf);
   assert.equal(readFileSync(join(config.dataDir, role.cv.path), 'utf8'), pdf);
 });
 
@@ -1015,10 +1015,10 @@ test('a CV is found when the data folder is the career-ops clone itself', async 
 });
 
 test('a PDF career-ops writes straight into career-ops/output is used', async (t) => {
-  const { config, deps, fakeOps } = cvSetup(t, { made: { '007-acme-cv-vignesh-2026-01-05.pdf': 'ops' } });
+  const { config, deps, fakeOps } = cvSetup(t, { made: { '007-acme-cv-alex-2026-01-05.pdf': 'ops' } });
   const role = await makeCv(config, deps, url);
   assert.equal(readFileSync(join(config.dataDir, role.cv.path), 'utf8'), pdf);
-  assert.deepEqual(readdirSync(join(fakeOps, 'output')), ['007-acme-cv-vignesh-2026-01-05.pdf']);
+  assert.deepEqual(readdirSync(join(fakeOps, 'output')), ['007-acme-cv-alex-2026-01-05.pdf']);
 });
 
 test('an old PDF is not taken for this run\'s, and no PDF fails', async (t) => {
