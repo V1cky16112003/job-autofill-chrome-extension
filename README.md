@@ -66,3 +66,7 @@ The live test uses made-up details and blocks every request that could send data
 ## Before going public
 
 Add user accounts and limits to the backend and a privacy policy.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The bundled Inter font keeps its own licence, the SIL Open Font License, in `extension/fonts/LICENSE.txt`.
