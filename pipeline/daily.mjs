@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { analyse, ClaudeUnavailable, CUT_OFF, dailyOn, dataRepo, replaceFile, withLock } from './job.mjs';
+import { analyse, ClaudeUnavailable, CUT_OFF, dailyOn, dataRepo, localDate, readPosting, replaceFile, tidy, withLock } from './job.mjs';
 import { keyFor, readRole, writeRole } from './roles.mjs';
 
 const LIMIT = 10;
@@ -25,8 +25,6 @@ const read = (path) => {
     throw err;
   }
 };
-
-const localDate = (d) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
 
 const dayPath = (config) => join(config.dataDir, 'pipeline-state', 'day.json');
 const readDay = (config) => JSON.parse(read(dayPath(config)) || 'null');
@@ -134,20 +132,15 @@ function countFailure(config, url, message) {
 }
 
 async function score(config, deps, url) {
-  const { code, stdout } = await deps.sh('node', ['browser-extract.mjs', url], config.careerOpsDir);
-  let page;
-  // Split on newlines only: an advert may contain U+2028, which a multiline regex treats as one.
-  try { page = JSON.parse(stdout.split(/\r?\n/).findLast((line) => line.startsWith('{'))); } catch { /* crashed without its JSON */ }
-  // A setup fault would otherwise mark every role skipped for good.
-  if (page?.code === 'no_playwright' || (!page && /Executable doesn't exist|ERR_MODULE_NOT_FOUND/.test(stdout))) {
-    throw Object.assign(new Error(page?.error ?? stdout.trim().slice(0, 300)), { fatal: true });
-  }
-  if (!page) throw new Error(`browser-extract failed: ${stdout.trim().slice(-300)}`);
-  if (code === 0 && typeof page.text === 'string' && page.text.length >= 200) {
-    await analyse(config, deps, { url });
+  let jobText;
+  try {
+    jobText = await readPosting(config, deps, url);
+  } catch (err) {
+    if (!err.unreadable) throw err;
+    skip(config, url, err.message);
     return;
   }
-  skip(config, url, page.error || 'The advert could not be read.');
+  await analyse(config, deps, { url, jobText });
 }
 
 function email(config, day, failed, stopped) {
@@ -270,6 +263,8 @@ function errorEmail(config, deps, err) {
 export async function daily(config, deps) {
   if (!dailyOn(config)) return SKIP;
   try {
+    mkdirSync(config.spool, { recursive: true });
+    tidy(config);
     return await withLock(config, {}, (lock) => (inFlight(config, deps) ? SKIP : run(config, deps, lock)));
   } catch (err) {
     return errorEmail(config, deps, err);

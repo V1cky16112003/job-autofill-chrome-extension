@@ -28,21 +28,28 @@ Open questions can be drafted by Claude through a small backend on your computer
     ant auth login      # or set ANTHROPIC_API_KEY
     npm run server
 
-Then tick **Draft open questions with Claude** in your profile. API use is billed to your Claude Console account.
+The first start makes a token in `~/.job-pipeline/token`. Paste it once under **n8n connection**. If you already have a token there for n8n, put that one in the file instead. Then tick **Draft open questions with Claude** in your profile. API use is billed to your Claude Console account.
+
+A draft request holds your work history, education, skills, links, CV and the advert. Your address and phone number are sent only if your CV has them.
 
 ## Analyse job and Customise CV (optional)
 
 **Analyse job** reads the advert on the open page and scores it with career-ops. At 3.5 or higher, **Customise CV** makes a CV for that role. **Fill this page** then uses it until you press **Use my original CV**. Save that one under **My original CV**; Fill uses it for every job without a customised CV.
 
-Both buttons need n8n running on this computer with the webhooks workflow active. Paste the workflow's token once under **n8n connection**. The advert goes to Claude through career-ops.
+Both buttons need n8n running on this computer with the webhooks workflow active. Paste the workflow's token once under **n8n connection**. The advert, your CV and your career-ops profile go to Claude under your own Claude Code account.
 
-**Daily job scan** under Settings turns the once-a-day scan and its email on or off. n8n must be running to change it. The choice is kept on this computer. Switching off lets a scan or score already in progress finish, then stops. Switching on takes effect at the next hourly check, or when n8n next starts.
+An advert is written by a stranger, so Claude works behind a fence: no shell, no web page fetching, no plugins or connectors, and no access to keys, `.git`, your `documents/` folder or your contacts. For a score it can search the web and write in one temporary folder; for a CV it can only read. The scripts that save the report and build the PDF are run by this app, not by Claude. This lowers the risk of a hostile advert. It does not remove it: Claude can still read your career-ops files, and a web search for a score is sent to a search engine.
+
+Job files in `~/.job-pipeline/spool` are deleted after 7 days. The reports and CVs in your career-ops data folder stay.
+
+**Daily job scan** under Settings turns the once-a-day scan and its email on or off. It is off until you turn it on, because each scored job uses your Claude plan. n8n must be running to change it. The choice is kept on this computer. Switching off lets a scan or score already in progress finish, then stops. Switching on takes effect at the next hourly check, or when n8n next starts.
 
 ## Rules it follows
 
 - It never submits, never ticks legal agreements and never replaces text already in a field.
+- It skips boxes you cannot see (see-through, off the page, cut off or tiny), so a page cannot collect your details with hidden ones. A page can still disguise a box in other ways, such as covering it. The list under **Filled** names every box it filled.
 - Visa, pay, diversity and similar questions never go to the AI. They use your saved answer or stay blank.
-- Your profile and CV are stored unencrypted in this Chrome profile. With AI on, they and the job advert go to the Claude API.
+- Your profile and CV are stored unencrypted in this Chrome profile. With AI drafts on, your CV, the job advert and the parts listed above go to the Claude API.
 - Job sites may upload your CV, or save typed answers as a draft, as soon as fields are filled and before you submit.
 
 ## Files
@@ -62,8 +69,11 @@ Both buttons need n8n running on this computer with the webhooks workflow active
     npx playwright install chromium
     npm test
     node test/live.mjs <application form URL> ...
+    node test/fence.live.mjs
 
-The live test uses made-up details and blocks every request that could send data to the site.
+The first live test uses made-up details and blocks every request that could send data to the site. The second orders the real Claude to break out of its fence and checks that it cannot; it uses a little of your Claude plan.
+
+The pipeline tests use a small stand-in for career-ops. Set `CAREER_OPS_DIR` to test against a real one, and `CHROMIUM_PATH` to use a browser you already have.
 
 ## Before going public
 

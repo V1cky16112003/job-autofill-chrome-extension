@@ -1,4 +1,8 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import Anthropic from '@anthropic-ai/sdk';
 
@@ -48,12 +52,35 @@ export async function askClaude({ questions, jobText, profile, cv }, client = ne
   return JSON.parse(res.content.filter((b) => b.type === 'text').map((b) => b.text).join('')).answers;
 }
 
-export const createServer = (ask = askClaude) =>
+const text = (value, max) => typeof value === 'string' && value.length <= max;
+// What the panel sends, within the sizes of a real form: anything else is a mistake or a misuse of the user's API credit.
+const valid = ({ questions, jobText, profile, cv }) =>
+  Array.isArray(questions) && questions.length > 0 && questions.length <= 200
+  && questions.every((q) => q && text(q.id, 20) && text(q.question, 5000) && JSON.stringify(q).length <= 50_000)
+  && text(jobText, 100_000)
+  && !!profile && typeof profile === 'object' && JSON.stringify(profile).length <= 100_000
+  && (cv === undefined || (text(cv, MAX_BODY) && /^[A-Za-z0-9+/]+=*$/.test(cv)));
+
+const digest = (value) => createHash('sha256').update(String(value ?? '')).digest();
+
+/** The token the panel must send, the same one n8n checks. Made on first use, in a file only this user can read. */
+export function readToken(path = join(homedir(), '.job-pipeline', 'token')) {
+  let token = '';
+  try { token = readFileSync(path, 'utf8').trim(); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  if (token) return token;
+  token = randomBytes(32).toString('hex');
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${token}\n`, { mode: 0o600 });
+  console.log(`Made a new token in ${path}. Paste it in the panel under "n8n connection". If n8n already has a token, put that one in the file instead and start this again.`);
+  return token;
+}
+
+export const createServer = (token, ask = askClaude) =>
   http.createServer(async (req, res) => {
     const reply = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
-    // Websites cannot fake this header, so a page you visit cannot spend your API credit.
-    // shortcut: trusts any installed extension, replace with user login before going public.
+    // Websites cannot fake this header. The token keeps out other extensions and programs, which can.
     if (!req.headers.origin?.startsWith('chrome-extension://')) return reply(403, { error: 'Extension only' });
+    if (!token || !timingSafeEqual(digest(req.headers['x-pipeline-token']), digest(token))) return reply(401, { error: 'Wrong token. Paste it again under "n8n connection".' });
     if (req.method !== 'POST' || req.url !== '/answers') return reply(404, { error: 'Not found' });
     try {
       const chunks = [];
@@ -63,7 +90,7 @@ export const createServer = (ask = askClaude) =>
         chunks.push(c);
       }
       const b = JSON.parse(Buffer.concat(chunks));
-      if (!Array.isArray(b.questions) || typeof b.jobText !== 'string' || typeof b.profile !== 'object') return reply(400, { error: 'Bad request' });
+      if (!b || !valid(b)) return reply(400, { error: 'Bad request' });
       reply(200, { answers: await ask(b) });
     } catch (e) {
       console.error(e.message);
@@ -76,4 +103,4 @@ export const createServer = (ask = askClaude) =>
   });
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href)
-  createServer().listen(8787, '127.0.0.1', () => console.log('Job Autofill backend on http://127.0.0.1:8787'));
+  createServer(readToken()).listen(8787, '127.0.0.1', () => console.log('Job Autofill backend on http://127.0.0.1:8787'));

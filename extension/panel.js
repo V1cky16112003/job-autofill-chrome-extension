@@ -1,4 +1,4 @@
-import { norm, resolve, checkAnswer, isConsent, matchEntries, wrongCountry } from './match.js';
+import { norm, resolve, checkAnswer, draftFacts, isConsent, matchEntries, wrongCountry } from './match.js';
 import { activeCv, analyseJob, CUT_OFF, customiseJob, cvNote, dailyScan, jobFor, newestCv, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv } from './job.js';
 
 const $ = (id) => document.getElementById(id);
@@ -44,20 +44,21 @@ async function connect() {
 }
 
 async function askAi(fields, profile, cv) {
+  const { n8nToken } = await chrome.storage.local.get('n8nToken');
+  if (!n8nToken) throw new Error('Paste your token under "n8n connection" to draft answers.');
   // An embedded form has the questions; the page around it has the advert.
   const texts = await run({ frameIds: [...new Set([0, fields[0].frameId])] }, () => jobFill.jobText());
-  const jobText = texts.map((t) => t.result ?? '').join('\n\n');
-  const { useAi, ...facts } = profile;
+  const jobText = texts.map((t) => t.result ?? '').join('\n\n').slice(0, 30000);
   const questions = fields.map((f, i) => ({
-    id: String(i), question: f.label, help: f.help, type: f.type, multiple: f.multiple,
+    id: String(i), question: f.label.slice(0, 5000), help: f.help, type: f.type, multiple: f.multiple,
     // Huge lists (every university) cost too much to send; the page still checks the match.
     ...(f.options.length && f.options.length <= 300 && { options: f.options }),
   }));
   let res;
   try {
     res = await fetch('http://127.0.0.1:8787/answers', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ questions, jobText, profile: facts, cv: cv?.base64 }),
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Pipeline-Token': n8nToken },
+      body: JSON.stringify({ questions, jobText, profile: draftFacts(profile), cv: cv?.base64 }),
     });
   } catch {
     throw new Error('The backend is not running. Start it with "npm run server".');

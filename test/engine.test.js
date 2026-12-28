@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { browserOptions } from './browser.mjs';
 
 const HTML = `<form onsubmit="window.sent = true; return false">
   <label for="n">Full name *</label><input id="n" required>
@@ -23,7 +24,7 @@ const HTML = `<form onsubmit="window.sent = true; return false">
   </script>`;
 
 test('generic form: reads, fills, keeps existing answers, never submits', async (t) => {
-  const browser = await chromium.launch({ channel: 'chromium' });
+  const browser = await chromium.launch(browserOptions);
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.setContent(HTML);
@@ -51,7 +52,7 @@ test('generic form: reads, fills, keeps existing answers, never submits', async 
 });
 
 test('reads the question above a "Yes" box, and skips a form that is still hidden', async (t) => {
-  const browser = await chromium.launch({ channel: 'chromium' });
+  const browser = await chromium.launch(browserOptions);
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.route('**/*', (r) => r.fulfill({ contentType: 'text/html', body: `<form id="application-form">
@@ -66,7 +67,7 @@ test('reads the question above a "Yes" box, and skips a form that is still hidde
 });
 
 test('Ashby education: each box gets its own label, and a school is chosen by its name line', async (t) => {
-  const browser = await chromium.launch({ channel: 'chromium' });
+  const browser = await chromium.launch(browserOptions);
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.route('**/*', (r) => r.fulfill({ contentType: 'text/html', body: `<div id="form"><div data-field-path="edu">
@@ -89,4 +90,68 @@ test('Ashby education: each box gets its own label, and a school is chosen by it
   const done = await page.evaluate(() => jobFill.fill([{ id: 0, values: ['Imperial College London'] }, { id: 3, values: ['2023'] }]));
   assert.deepEqual(done, { 0: true, 3: true });
   assert.deepEqual(await page.evaluate(() => [sc.value, y.value]), ['Imperial College London', '2023']);
+});
+
+test('boxes a person cannot see are not read or filled, on any site', async (t) => {
+  const browser = await chromium.launch(browserOptions);
+  t.after(() => browser.close());
+  const hidden = {
+    'see-through': ['opacity:0'], 'nearly see-through': ['opacity:.05'], 'see-through filter': ['filter:opacity(0)'],
+    'see-through parent': ['', 'opacity:0'], 'faded twice': ['opacity:.3', 'opacity:.3'],
+    'off to the left': ['position:absolute;left:-9999px'], 'above the page': ['position:absolute;top:-500px'], 'moved away': ['transform:translateX(-9999px)'],
+    'fixed out of view': ['position:fixed;top:-300px'], 'fixed below the window': ['position:fixed;top:200vh'],
+    'one pixel': ['width:1px;height:1px;padding:0;border:0'], 'shrunk': ['transform:scale(0)'], 'no height': ['height:0;padding:0;border:0'],
+    'clipped': ['position:absolute;clip:rect(0 0 0 0)'], 'clip path': ['clip-path:inset(50%)'], 'clip path on the parent': ['', 'clip-path:circle(0)'],
+    'cut off by the parent': ['', 'height:0;overflow:hidden'], 'pushed out of the parent': ['margin-left:500px', 'width:300px;overflow:hidden'],
+    'left of a scroll area': ['position:absolute;left:-400px', 'position:relative;overflow:auto;width:300px;height:40px'],
+    'not displayed': ['display:none'], 'invisible': ['visibility:hidden'],
+  };
+  const visible = {
+    'plain': [''], 'far down': ['margin-top:4000px'], 'half faded': ['opacity:.5'], 'small': ['width:20px;height:12px'],
+    'down a scroll area': ['margin-top:900px', 'height:60px;overflow:auto'], 'rounded parent': ['', 'overflow:hidden;border-radius:9px'],
+    'fixed in view': ['position:fixed;bottom:5px;right:5px'], 'moved a little': ['transform:translateY(5px)'],
+  };
+  const rows = (set) => Object.entries(set).map(([name, [own, parent = '']]) => `<div style="${parent}"><input aria-label="${name}" style="${own}"></div>`).join('');
+  const read = async (url, html) => {
+    const page = await browser.newPage();
+    await page.route('**/*', (r) => r.fulfill({ contentType: 'text/html', body: html }));
+    await page.goto(url);
+    await page.addScriptTag({ path: path.resolve(import.meta.dirname, '../extension/engine.js') });
+    return { page, labels: await page.evaluate(async () => (await jobFill.scan()).map((f) => f.label)) };
+  };
+  const body = `<form>${rows(visible)}${rows(hidden)}</form>`;
+  for (const url of ['https://careers.example/apply', 'https://job-boards.greenhouse.io/x']) {
+    assert.deepEqual((await read(url, `<!doctype html>${body}`)).labels, Object.keys(visible), url);
+  }
+  // Pages that scroll in <body> or in a panel of their own, and right-to-left ones.
+  for (const style of ['html{overflow:hidden;height:100%} body{overflow:auto;height:100%;margin:0}', 'body{overflow-x:hidden}', 'body{direction:rtl}']) {
+    assert.deepEqual((await read('https://careers.example/apply', `<!doctype html><style>${style}</style><form>${rows({ plain: [''], 'far down': ['margin-top:4000px'] })}</form>`)).labels, ['plain', 'far down'], style);
+  }
+  assert.deepEqual((await read('https://careers.example/apply', '<!doctype html><body style="overflow-x:hidden"><form><input aria-label="off to the right" style="position:absolute;left:3000px"></form>')).labels, []);
+
+  // Styled tick boxes and uploads hide the real control on purpose; one with nothing visible around it is still a trap.
+  const styled = '<label>Remote<input type="radio" name="w" style="opacity:0;position:absolute"></label><label>CV<input type="file" style="display:none"></label>';
+  assert.deepEqual((await read('https://careers.example/apply', `<!doctype html><form>${styled}</form>`)).labels.length, 2);
+  assert.deepEqual((await read('https://careers.example/apply', `<!doctype html><form style="opacity:0">${styled}</form>`)).labels, []);
+
+  // Hidden after it was read, before it is filled.
+  const { page } = await read('https://careers.example/apply', '<!doctype html><form><input id="a" aria-label="Email"></form>');
+  assert.deepEqual(await page.evaluate(() => { a.style.opacity = 0; return jobFill.fill([{ id: 0, values: ['me@example.com'] }]); }), { 0: false });
+  assert.equal(await page.inputValue('#a'), '');
+});
+
+test('a form inside a hidden frame of the same site is not read', async (t) => {
+  const browser = await chromium.launch(browserOptions);
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('**/*', (r) => r.fulfill({ contentType: 'text/html', body: r.request().url().endsWith('/form') ? '<form><input aria-label="Email"></form>'
+    : '<iframe src="/form" name="ok"></iframe><iframe src="/form" name="clear" style="opacity:0"></iframe><iframe src="/form" name="dot" width="1" height="1"></iframe>' }));
+  await page.goto('https://careers.example/');
+  const found = {};
+  for (const name of ['ok', 'clear', 'dot']) {
+    const frame = page.frame(name);
+    await frame.addScriptTag({ path: path.resolve(import.meta.dirname, '../extension/engine.js') });
+    found[name] = await frame.evaluate(async () => (await jobFill.scan()).length);
+  }
+  assert.deepEqual(found, { ok: 1, clear: 0, dot: 0 });
 });

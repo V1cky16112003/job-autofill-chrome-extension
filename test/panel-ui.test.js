@@ -4,6 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { browserOptions } from './browser.mjs';
 
 // PANEL_SHOTS=<folder> also saves a screenshot of each screen.
 const shots = process.env.PANEL_SHOTS;
@@ -16,7 +17,7 @@ const form = `<title>Analyst</title><form>
 test('the side panel: profile page, job card, fill, answers and CV', async (t) => {
   const ext = path.resolve(import.meta.dirname, '../extension');
   const ctx = await chromium.launchPersistentContext(mkdtempSync(path.join(tmpdir(), 'jobfill-ui-')), {
-    channel: 'chromium', headless: true, viewport: { width: 360, height: 820 }, deviceScaleFactor: 1.5,
+    ...browserOptions, headless: true, viewport: { width: 360, height: 820 }, deviceScaleFactor: 1.5,
     args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
   });
   t.after(() => ctx.close());
@@ -117,4 +118,67 @@ test('the side panel: profile page, job card, fill, answers and CV', async (t) =
   assert.match(await panel.evaluate(() => getComputedStyle(document.getElementById('dock')).backdropFilter), /url\(/);
   await shot('6-bottom');
   assert.deepEqual(errors, []);
+});
+
+// The two promises the whole tool rests on. If a change breaks this test, the change is wrong.
+test('Fill never submits, never sends a personal question to the AI, and never fills a hidden box', async (t) => {
+  const ext = path.resolve(import.meta.dirname, '../extension');
+  const ctx = await chromium.launchPersistentContext(mkdtempSync(path.join(tmpdir(), 'jobfill-rules-')), {
+    ...browserOptions, headless: true, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
+  });
+  t.after(() => ctx.close());
+  const personal = ['Do you need visa sponsorship?', 'Expected salary', 'Do you have a disability?', 'Gender', 'What is your ethnicity?', 'Date of birth'];
+  const page = `<!doctype html><form id="application-form" onsubmit="window.sent = true">
+    <label for="e">Email</label><input id="e"><label for="p">Phone</label><input id="p">
+    <label for="trap">Phone number</label><input id="trap" style="position:absolute;left:-9999px">
+    ${personal.map((q, i) => `<label for="q${i}">${q}</label><input id="q${i}">`).join('')}
+    <label for="c">What is your favourite chart?</label><input id="c">
+    <label><input type="checkbox" id="agree"> I agree to the terms</label>
+    <button onclick="window.pressed = true">Submit application</button></form>`;
+  const requests = [];
+  await ctx.route(/^https?:/, (route) => {
+    const r = route.request();
+    if (r.url().startsWith('http://127.0.0.1:8787')) {
+      requests.push({ token: r.headers()['x-pipeline-token'], body: r.postDataJSON() });
+      return route.fulfill({ json: { answers: [{ id: '0', values: ['Bar'] }] } });
+    }
+    if (r.url().startsWith('http://127.0.0.1:5678')) return route.fulfill({ json: { state: 'done', daily: false } });
+    if (r.method() !== 'GET') requests.push({ unexpected: r.url() });
+    return route.fulfill({ contentType: 'text/html', body: page });
+  });
+  const worker = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'));
+  const panel = await ctx.newPage();
+  await panel.goto(`chrome-extension://${new URL(worker.url()).host}/panel.html`);
+  const profile = { firstName: 'Alex', lastName: 'Morgan', email: 'alex@example.com', phone: '+44 7700 900123', address: '1 Secret Road', postcode: 'N1 1AA', location: 'London, United Kingdom', country: 'United Kingdom', skills: 'SQL', jobs: [], education: [], useAi: true };
+  await panel.evaluate((p) => chrome.storage.local.set({ profile: p, n8nToken: 't0k' }), profile);
+  await panel.reload();
+  const job = await ctx.newPage();
+  await job.goto(url);
+  await job.bringToFront();
+  const fill = async () => {
+    await panel.evaluate(() => document.getElementById('fill').click());
+    await panel.waitForFunction(() => /fields filled/.test(document.getElementById('status').textContent) && !document.getElementById('fill').disabled);
+  };
+  await fill();
+  assert.equal(await job.inputValue('#e'), 'alex@example.com');
+  assert.equal(await job.inputValue('#p'), '+44 7700 900123');
+  assert.equal(await job.inputValue('#c'), 'Bar');
+  assert.equal(await job.inputValue('#trap'), '');
+  for (let i = 0; i < personal.length; i++) assert.equal(await job.inputValue(`#q${i}`), '', personal[i]);
+  assert.equal(await job.isChecked('#agree'), false);
+  assert.deepEqual(await job.evaluate(() => [window.sent, window.pressed]), [undefined, undefined]);
+  assert.equal(job.url(), url);
+
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].token, 't0k');
+  assert.deepEqual(requests[0].body.questions.map((q) => q.question), ['What is your favourite chart?']);
+  assert.deepEqual(Object.keys(requests[0].body.profile).sort(), ['education', 'github', 'jobs', 'linkedin', 'skills', 'website']);
+  assert.doesNotMatch(JSON.stringify(requests[0].body), /Secret Road|N1 1AA|7700|alex@|Morgan/);
+
+  // With drafts off, nothing leaves the job page at all.
+  await panel.evaluate((p) => chrome.storage.local.set({ profile: { ...p, useAi: false } }), profile);
+  await job.fill('#c', '');
+  await fill();
+  assert.equal(requests.length, 1);
+  assert.equal(await job.inputValue('#c'), '');
 });
