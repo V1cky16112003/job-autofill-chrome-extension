@@ -144,7 +144,7 @@ async function score(config, deps, url) {
   }
   if (!page) throw new Error(`browser-extract failed: ${stdout.trim().slice(-300)}`);
   if (code === 0 && typeof page.text === 'string' && page.text.length >= 200) {
-    await analyse(config, deps, { url, jobText: page.text });
+    await analyse(config, deps, { url });
     return;
   }
   skip(config, url, page.error || 'The advert could not be read.');
