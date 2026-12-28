@@ -104,11 +104,17 @@ test('boxes a person cannot see are not read or filled, on any site', async (t) 
     'clipped': ['position:absolute;clip:rect(0 0 0 0)'], 'clip path': ['clip-path:inset(50%)'], 'clip path on the parent': ['', 'clip-path:circle(0)'],
     'cut off by the parent': ['', 'height:0;overflow:hidden'], 'pushed out of the parent': ['margin-left:500px', 'width:300px;overflow:hidden'],
     'left of a scroll area': ['position:absolute;left:-400px', 'position:relative;overflow:auto;width:300px;height:40px'],
+    'clipped by the parent': ['', 'clip-path:inset(0 0 100% 0)'], 'clip shape': ['', 'clip-path:polygon(0 0,0 0,0 0)'],
+    'masked': ['mask-image:linear-gradient(transparent,transparent)'], 'masked parent': ['', 'mask-image:linear-gradient(transparent,transparent)'],
+    'faint filters': ['filter:opacity(.2) opacity(.2)'], 'turned away': ['transform:rotateY(180deg);backface-visibility:hidden'],
+    'on a turned card': ['backface-visibility:hidden', 'transform:rotateY(180deg);transform-style:preserve-3d'], 'turned by rotate': ['rotate:y 180deg;backface-visibility:hidden'],
+    'skipped content': ['', 'content-visibility:hidden'],
     'not displayed': ['display:none'], 'invisible': ['visibility:hidden'],
   };
   const visible = {
     'plain': [''], 'far down': ['margin-top:4000px'], 'half faded': ['opacity:.5'], 'small': ['width:20px;height:12px'],
     'down a scroll area': ['margin-top:900px', 'height:60px;overflow:auto'], 'rounded parent': ['', 'overflow:hidden;border-radius:9px'],
+    'after an animation': ['', 'clip-path:inset(0% 0px 0% 0px round 4px);filter:opacity(1);transform:translateZ(0)'], 'front of a card': ['backface-visibility:hidden'],
     'fixed in view': ['position:fixed;bottom:5px;right:5px'], 'moved a little': ['transform:translateY(5px)'],
   };
   const rows = (set) => Object.entries(set).map(([name, [own, parent = '']]) => `<div style="${parent}"><input aria-label="${name}" style="${own}"></div>`).join('');
@@ -127,7 +133,9 @@ test('boxes a person cannot see are not read or filled, on any site', async (t) 
   for (const style of ['html{overflow:hidden;height:100%} body{overflow:auto;height:100%;margin:0}', 'body{overflow-x:hidden}', 'body{direction:rtl}']) {
     assert.deepEqual((await read('https://careers.example/apply', `<!doctype html><style>${style}</style><form>${rows({ plain: [''], 'far down': ['margin-top:4000px'] })}</form>`)).labels, ['plain', 'far down'], style);
   }
-  assert.deepEqual((await read('https://careers.example/apply', '<!doctype html><body style="overflow-x:hidden"><form><input aria-label="off to the right" style="position:absolute;left:3000px"></form>')).labels, []);
+  for (const [lock, place] of [['overflow-x:hidden', 'left:3000px'], ['overflow:hidden', 'top:5000px'], ['overflow:hidden', 'left:3000px']]) {
+    assert.deepEqual((await read('https://careers.example/apply', `<!doctype html><body style="${lock}"><form><input aria-label="Email" style="position:absolute;${place}"></form>`)).labels, [], place);
+  }
 
   // Styled tick boxes and uploads hide the real control on purpose; one with nothing visible around it is still a trap.
   const styled = '<label>Remote<input type="radio" name="w" style="opacity:0;position:absolute"></label><label>CV<input type="file" style="display:none"></label>';

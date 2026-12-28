@@ -5,24 +5,30 @@ globalThis.jobFill ??= (() => {
   const norm = (s) =>
     String(s ?? '').normalize('NFKC').replace(/[✱*]/g, '').replace(/[^\p{L}\p{N}+#]+/gu, ' ').trim().toLowerCase();
   const shown = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
-  const EMPTY_CLIP = /^(inset\(([5-9]\d|100)(\.\d+)?%|(circle|ellipse)\(0)/;
+  // A leftover of an animation, which hides nothing. Any other clip shape or mask may, so its boxes are left to the user.
+  const NO_CLIP = /^(none|inset\((0(px|%)?\s*)+(round .*)?\))$/;
   // Whether a person can see this box. A page can hide boxes (see-through, off the page, cut off, tiny) to collect what Fill types.
   function seen(el, minWidth = 8) {
-    if (!shown(el) || innerWidth < 20 || innerHeight < 20) return false;
+    if (!shown(el) || !el.checkVisibility() || innerWidth < 20 || innerHeight < 20) return false;
     let { left, top, right, bottom } = el.getBoundingClientRect();
     const html = document.documentElement;
     // The body's own scroll setting moves to the window, unless <html> has one too.
     const root = getComputedStyle(html).overflowX === 'visible' ? document.body : html;
     let opacity = 1;
+    let oneSided = false; // drawn from the front only
+    let turned = false;
     let fixed = false;
     let lifted = false; // absolutely placed, so a parent without a position of its own does not cut it off
     for (let p = el; p; p = p.parentElement ?? p.getRootNode().host) {
       const css = getComputedStyle(p);
       const clip = css.clip?.match(/[\d.]+(?=px)/g)?.map(Number);
       opacity *= css.opacity;
-      if (opacity < 0.1 || /opacity\(0(\.0\d*)?\)/.test(css.filter) || EMPTY_CLIP.test(css.clipPath)) return false;
-      if (p === el && css.clipPath !== 'none') return false;
+      for (const [, value] of css.filter.matchAll(/opacity\(([\d.]+)\)/g)) opacity *= value;
+      if (opacity < 0.1 || !NO_CLIP.test(css.clipPath) || (css.maskImage ?? css.webkitMaskImage ?? 'none') !== 'none') return false;
       if (clip?.length === 4 && (clip[1] - clip[3] < 4 || clip[2] - clip[0] < 4)) return false;
+      oneSided ||= css.backfaceVisibility === 'hidden';
+      if (css.transform !== 'none' && new DOMMatrixReadOnly(css.transform).m33 < 0) turned = !turned;
+      if (oneSided && (turned || css.rotate !== 'none')) return false;
       if (p !== el && !fixed && p !== root && p !== html && !(lifted && css.position === 'static')) {
         const box = p.getBoundingClientRect();
         // What a person can scroll to counts as seen, and then takes at most the size of the scrolling area.
@@ -40,11 +46,11 @@ globalThis.jobFill ??= (() => {
     }
     if (right - left < minWidth || bottom - top < 8) return false;
     if (fixed) return right > 0 && bottom > 0 && left < innerWidth && top < innerHeight;
-    const page = document.scrollingElement ?? document.documentElement;
+    const { overflowX, overflowY } = getComputedStyle(root);
+    if ((/hidden|clip/.test(overflowX) && left >= innerWidth) || (/hidden|clip/.test(overflowY) && top >= innerHeight)) return false;
+    const page = document.scrollingElement ?? html;
     const start = getComputedStyle(page).direction === 'rtl' ? page.clientWidth - page.scrollWidth : 0;
-    if (/hidden|clip/.test(getComputedStyle(root).overflowX) && left >= innerWidth) return false;
-    if (right + scrollX <= start || left + scrollX >= start + page.scrollWidth || bottom + scrollY <= 0 || top + scrollY >= page.scrollHeight) return false;
-    return true;
+    return right + scrollX > start && left + scrollX < start + page.scrollWidth && bottom + scrollY > 0 && top + scrollY < page.scrollHeight;
   }
   // The whole form can sit in a hidden frame. Only a frame from the same site can be checked.
   function frameSeen() {

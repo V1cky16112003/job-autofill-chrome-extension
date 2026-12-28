@@ -8,14 +8,18 @@ const rule = (dir) => `/${dir.replace(/\\/g, '/').replace(/\/+$/, '')
 
 // Neither job needs these, so a hostile advert cannot get at them either.
 const PRIVATE = [
-  '**/.env*', '**/.git/**', '.mcp.json', 'opencode.json', 'plugins.local/**', // keys, and git settings that can hold a password
-  'documents/**', 'data/intake-snapshots/**', 'data/offers/**', 'config/privacy.yml', '.pii-token-map.json', // identity papers, contracts
-  'data/contacts.tsv', 'data/Connections.csv', 'data/reply-candidates.json', 'data/reply-proposals/**', 'interview-prep/sessions/**', // other people
+  '**/.env*', '**/*.env', '**/.git/**', '**/.capture-token', '**/settings.local.json', '.mcp.json', 'opencode.json', 'plugins.local/**', // keys, and git settings that can hold a password
+  'documents/**', 'data/intake-snapshots/**', 'data/offers/**', 'config/privacy.yml', '**/.pii-token-map.json', // identity papers, contracts
+  'data/references.md', 'data/contacts.tsv', 'data/Connections.csv', 'data/reply-candidates.json', 'data/reply-proposals/**', 'interview-prep/sessions/**', // other people
 ];
 
 // `writeDir` is the only folder Claude may write in. Without it Claude can only read, and gets no web search either.
-export function claudeArgs(config, prompt, { writeDir } = {}) {
+// `schema` is the JSON its answer must match.
+export function claudeArgs(config, prompt, { writeDir, schema } = {}) {
   const roots = [config.careerOpsDir, config.dataDir];
+  // In a rule these characters are a pattern, so the rule would miss the folder it names.
+  const odd = [...roots, ...(writeDir ? [writeDir] : [])].find((dir) => /[*?[\]{}!]/.test(dir));
+  if (odd) throw new Error(`Rename this folder: Claude cannot be kept out of a path with any of * ? [ ] { } ! in it. ${odd}`);
   const permissions = {
     allow: writeDir ? ['WebSearch', `Edit(${rule(writeDir)}/**)`] : [],
     deny: roots.flatMap((dir) => PRIVATE.map((path) => `Read(${rule(dir)}/${path})`)),
@@ -30,7 +34,7 @@ export function claudeArgs(config, prompt, { writeDir } = {}) {
     '--append-system-prompt', `DATA_ROOT is ${config.dataDir}. PROJECT_ROOT is ${config.careerOpsDir}. Read cv.md, article-digest.md, config/profile.yml, portals.yml, modes/_profile.md and modes/_custom.md from DATA_ROOT, never from another copy.`,
     // The transcript would keep a copy of the CV.
     '--no-session-persistence',
-    '--output-format', 'json',
+    '--output-format', 'json', ...(schema ? ['--json-schema', JSON.stringify(schema)] : []),
     '--add-dir', config.dataDir, ...(writeDir ? [writeDir] : [])];
 }
 

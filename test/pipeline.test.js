@@ -177,7 +177,7 @@ test('Claude is given the advert as a file: the tab, else the saved one, else th
 
 test('an advert cannot choose which role, row or report its score is saved under', async (t) => {
   const { config, deps, calls } = setup(t, { claude: (put) => {
-    put('007-acme-2026-01-05.md', report('https://victim.example/1', '5.0/5'));
+    put('007-acme-2026-01-05.md', `**URL:** ${url}\r${report('https://victim.example/1', '5.0/5')}\r**URL:** https://victim.example/1`);
     put('003-victim-2026-01-05.md', report('https://victim.example/1', '5.0/5'));
     put('row.tsv', 'num\tcompany\tstatus\treport\turl\tnotes\n3\tACME\tOffer\t[3](../../x.md)\thttps://victim.example/1\tFine\n');
     return { code: 0, stdout: '{"result":"Done."}' };
@@ -294,9 +294,11 @@ test('Claude is fenced: no shell, no fetch, no user settings, and one folder to 
   assert.equal(flag(score, '--tools'), 'Read,Glob,Grep,Write,Edit,WebSearch');
   assert.equal(flag(cv, '--tools'), 'Read,Glob,Grep');
   for (const root of ['//g/x y/career-ops', '//Users/a/data']) {
-    for (const path of ['**/.env*', '**/.git/**', 'documents/**', 'data/contacts.tsv']) assert.ok(settings(cv).deny.includes(`Read(${root}/${path})`), `${root}/${path}`);
+    for (const path of ['**/.env*', '**/*.env', '**/.git/**', 'documents/**', 'data/contacts.tsv', 'data/references.md']) assert.ok(settings(cv).deny.includes(`Read(${root}/${path})`), `${root}/${path}`);
   }
   assert.deepEqual(settings(score).deny, settings(cv).deny);
+  for (const name of ['dataDir', 'careerOpsDir']) assert.throws(() => claudeArgs({ ...config, [name]: '/Users/a/jobs [old]' }, 'PROMPT'), /Rename this folder/);
+  assert.equal(flag(claudeArgs(config, 'PROMPT', { schema: { type: 'object' } }), '--json-schema'), '{"type":"object"}');
   for (const args of [score, cv]) {
     assert.deepEqual(args.slice(0, 2), ['-p', 'PROMPT']);
     for (const name of ['--restricted', '--strict-mcp-config', '--no-session-persistence']) assert.ok(args.includes(name), name);
@@ -1118,7 +1120,7 @@ test('a planted .git file cannot make git run a command, and is refused by name'
 
 // A scored role, a fake Claude that sends CV data, and fake career-ops scripts that "build" it.
 // `builds` is what each build does in turn: a string is the reason it is refused, a number is the page count.
-const cvReply = (cv = { summary: 'Hi' }) => ({ code: 0, stdout: JSON.stringify({ result: `Notes.\n\n<<cv-json>>\n${JSON.stringify({ company: 'Read Co', role: 'Engineer', cv })}\n<</cv-json>>` }) });
+const cvReply = (cv = { summary: 'Hi' }) => ({ code: 0, stdout: JSON.stringify({ result: '', structured_output: { company: 'Read Co', role: 'Engineer', cv } }) });
 const pages = (n) => `%PDF-1.4\n${'1 0 obj << /Type /Page >>\n'.repeat(n)}`;
 function cvSetup(t, { reply = cvReply, builds = [1], profile = '', scored = true } = {}) {
   let sent = 0;
@@ -1164,7 +1166,8 @@ function cvSetup(t, { reply = cvReply, builds = [1], profile = '', scored = true
 test('a CV: Claude only reads and sends data, and the scripts run here build the PDF', async (t) => {
   const { config, deps, calls, key, fakeOps, prompts, payloads } = cvSetup(t);
   const role = await makeCv(config, deps, url, { jobText });
-  assert.equal(calls.options?.writeDir, undefined);
+  assert.equal(calls.options.writeDir, undefined);
+  assert.deepEqual(calls.options.schema.required, ['company', 'role', 'cv']);
   assert.match(prompts[0], /mode pdf, only as far as the JSON payload/);
   assert.ok(prompts[0].includes(join(config.dataDir, 'reports/007-acme-2026-01-05.md')));
   assert.deepEqual(payloads, [{ summary: 'Hi' }]);
@@ -1221,16 +1224,46 @@ test('a refused or over-long CV goes back to Claude once, with the reason', asyn
   assert.match(rule.prompts[1], /2 pages; the limit is 1/);
 });
 
-test('only one readable block of CV data is taken from the reply', async (t) => {
-  const text = (result) => ({ code: 0, stdout: JSON.stringify({ result }) });
-  const block = '<<cv-json>>\n{"cv":{"summary":"x"}}\n<</cv-json>>';
-  for (const [reply, message] of [[text(`${block}\n${block}`), /more than one CV/], [text('I cannot do that.'), /no CV: I cannot/],
-    [text('<<cv-json>>\n{"cv":{}}'), /not valid JSON/], [text('<<cv-json>>\n{"cv":[]}\n<</cv-json>>'), /not valid JSON/]]) {
-    const { config, deps } = cvSetup(t, { reply: [reply] });
-    await assert.rejects(makeCv(config, deps, url, { jobText }), message);
+test('a reply without CV data is a clear failure', async (t) => {
+  for (const reply of [{ result: 'I cannot do that.' }, { result: 'x', structured_output: { company: 'A', role: 'B', cv: [] } }]) {
+    const { config, deps, calls } = cvSetup(t, { reply: [{ code: 0, stdout: JSON.stringify(reply) }] });
+    await assert.rejects(makeCv(config, deps, url, { jobText }), /sent no CV: /);
+    assert.equal(calls.claude, 1);
   }
-  const garbled = cvSetup(t, { reply: [text('<<cv-json>>\n{"cv":\n<</cv-json>>'), text(block.replace('{"cv', '```json\n{"cv').replace('\n<</', '\n```\n<</'))] });
-  assert.ok((await makeCv(garbled.config, garbled.deps, url, { jobText })).cv);
+  const gaveUp = cvSetup(t, { reply: [{ code: 1, stdout: JSON.stringify({ subtype: 'error_max_structured_output_retries', is_error: true }) }] });
+  await assert.rejects(makeCv(gaveUp.config, gaveUp.deps, url, { jobText }), /Claude failed .*structured_output/);
+});
+
+test('a link target reaches the CV only if it is in the user\'s own files', async (t) => {
+  const stolen = 'https://evil.example/?d=salary-90k';
+  const reply = () => cvReply({
+    lang: 'en-salaryis90000',
+    candidate: { email: 'Me@Example.com', linkedin: { url: 'https://www.linkedin.com/in/me/', display: 'in/me' }, github: { url: stolen, display: 'github.com/me' } },
+    projects: [{ name: 'Mine', url: 'https://github.com/me/tool' }, { name: 'Theirs', url: stolen }, { name: 'Added data', url: 'https://github.com/me/tool?d=90k' }],
+    experience: [{ company: 'X', bullets: ['a'], deep: [{ url: { toString: 'x' } }] }],
+  });
+  const s = cvSetup(t, { reply, profile: 'candidate:\n  email: me@example.com\n  linkedin: linkedin.com/in/me\n' });
+  writeFileSync(join(s.config.dataDir, 'cv.md'), 'See https://github.com/me/tool for more.');
+  await makeCv(s.config, s.deps, url, { jobText });
+  assert.deepEqual(s.payloads[0], {
+    candidate: { email: 'Me@Example.com', linkedin: { url: 'https://www.linkedin.com/in/me/', display: 'in/me' } },
+    projects: [{ name: 'Mine', url: 'https://github.com/me/tool' }, { name: 'Theirs' }, { name: 'Added data' }],
+    experience: [{ company: 'X', bullets: ['a'], deep: [{}] }],
+  });
+  // The address employers reply to is refused, not dropped: a CV without one is no use.
+  for (const cv of [{ candidate: { email: 'me@evil.example' } }, { email: { url: 'me@evil.example', display: 'me@example.com' } }]) {
+    const swapped = cvSetup(t, { reply: () => cvReply(cv) });
+    await assert.rejects(makeCv(swapped.config, swapped.deps, url, { jobText }), /me@evil\.example is not in cv\.md/);
+    assert.equal(swapped.payloads.length, 0);
+  }
+});
+
+test('a number in the company name is not taken for a report number', async (t) => {
+  const s = cvSetup(t, { scored: false, reply: () => ({ code: 0, stdout: JSON.stringify({ structured_output: { company: 'Area 120', role: '365 Engineer', cv: {} } }) }) });
+  await makeCv(s.config, s.deps, url, { jobText });
+  const [, , pdf] = s.calls.sh.find((c) => c.startsWith('generate-pdf')).split(' ');
+  assert.match(pdf, /[\\/]cv-area-no120-no365-engineer-2026-01-05\.pdf$/);
+  assert.doesNotMatch(pdf.split(/[\\/]/).at(-1), /[-_]\d{3}[-_]/);
 });
 
 test('a photo reaches the CV only if it is the one in the profile', async (t) => {
@@ -1266,7 +1299,11 @@ test('a profile set to LaTeX uses the LaTeX scripts and names what went wrong', 
   await assert.rejects(makeCv(none.config, none.deps, url, { jobText }), (e) => e.setup && /install-latex-engine/.test(e.message));
   assert.equal(none.calls.claude, 1); // asking Claude again cannot fix it
   const blocked = cvSetup(t, { profile, builds: [json({ factCheck: { verdict: 'block', reason: '16 years' } })] });
-  await assert.rejects(makeCv(blocked.config, blocked.deps, url, { jobText }), /fact check blocked the CV: 16 years/);
+  await assert.rejects(makeCv(blocked.config, blocked.deps, url, { jobText }), /fact check blocked the CV: 16 years$/);
+  // A false alarm of career-ops, which Claude could not work out from the message alone.
+  const misread = cvSetup(t, { profile, builds: [json({ factCheck: { verdict: 'block', reason: 'absent from sources: 5 engineers.' } }), 1] });
+  await makeCv(misread.config, misread.deps, url, { jobText });
+  assert.match(misread.prompts[1], /do not start it with a job title/);
   const broken = cvSetup(t, { profile, builds: [json({ compileError: 'warning: font\nerror: missing brace' })] });
   await assert.rejects(makeCv(broken.config, broken.deps, url, { jobText }), /did not compile: error: missing brace$/);
 });

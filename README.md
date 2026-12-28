@@ -38,7 +38,7 @@ A draft request holds your work history, education, skills, links, CV and the ad
 
 Both buttons need n8n running on this computer with the webhooks workflow active. Paste the workflow's token once under **n8n connection**. The advert, your CV and your career-ops profile go to Claude under your own Claude Code account.
 
-An advert is written by a stranger, so Claude works behind a fence: no shell, no web page fetching, no plugins or connectors, and no access to keys, `.git`, your `documents/` folder or your contacts. For a score it can search the web and write in one temporary folder; for a CV it can only read. The scripts that save the report and build the PDF are run by this app, not by Claude. This lowers the risk of a hostile advert. It does not remove it: Claude can still read your career-ops files, and a web search for a score is sent to a search engine.
+An advert is written by a stranger, so Claude works behind a fence: no shell, no web page fetching, no plugins or connectors, and no access to keys, `.git`, your `documents/` folder or your contacts. For a score it can search the web and write in one temporary folder; for a CV it can only read. The scripts that save the report and build the PDF are run by this app, not by Claude. This lowers the risk of a hostile advert. It does not remove it: a CV keeps only links that are in your own files, but Claude can still read your career-ops files, and a web search for a score is sent to a search engine.
 
 Job files in `~/.job-pipeline/spool` are deleted after 7 days. The reports and CVs in your career-ops data folder stay.
 
@@ -47,7 +47,7 @@ Job files in `~/.job-pipeline/spool` are deleted after 7 days. The reports and C
 ## Rules it follows
 
 - It never submits, never ticks legal agreements and never replaces text already in a field.
-- It skips boxes you cannot see (see-through, off the page, cut off or tiny), so a page cannot collect your details with hidden ones. A page can still disguise a box in other ways, such as covering it. The list under **Filled** names every box it filled.
+- It skips boxes you cannot see (see-through, off the page, cut off or tiny), so a page cannot collect your details with hidden ones. A page can still disguise a box in other ways, such as covering it or matching its colours. On a page that cannot scroll, close the pop-up first and press Fill again. The list under **Filled** names every box it filled.
 - Visa, pay, diversity and similar questions never go to the AI. They use your saved answer or stay blank.
 - Your profile and CV are stored unencrypted in this Chrome profile. With AI drafts on, your CV, the job advert and the parts listed above go to the Claude API.
 - Job sites may upload your CV, or save typed answers as a draft, as soon as fields are filled and before you submit.
