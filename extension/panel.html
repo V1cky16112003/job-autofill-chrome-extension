@@ -12,9 +12,9 @@
   <p id="welcomeNote" class="foot" role="status"></p>
   <ul class="group">
       <li class="row"><span class="t"><b>Kept on this computer, encrypted</b><small>Your profile, CV, saved answers, job links and results, and your n8n token.</small></span></li>
-      <li class="row"><span class="t"><b>Goes to a job site</b><small>Your details and CV, only when you press Fill. Some sites save them before you submit.</small></span></li>
+      <li class="row"><span class="t"><b>Goes to a job site</b><small>Your details and CV, only when you fill a form. Some sites save them before you submit.</small></span></li>
       <li class="row"><span class="t"><b>Goes to Claude</b><small>Nothing, unless you allow it. Drafted answers ask first, and so do job scores and CVs.</small></span></li>
-      <li class="row"><span class="t"><b>Read from Chrome</b><small>The address of the open tab, to show the right job. It is saved only for jobs you analyse or make a CV for.</small></span></li>
+      <li class="row"><span class="t"><b>Read from Chrome</b><small>The address and title of the open tab, to show the right job. They are saved only for jobs you analyse or use a custom CV for. The page itself is read when you press Fill, Analyse job or Customise CV.</small></span></li>
       <li class="row"><span class="t"><b>Goes to the makers of this extension</b><small>Nothing. There are no accounts, ads or tracking.</small></span></li>
   </ul>
   <p role="alert" class="foot red"></p>
@@ -103,16 +103,16 @@
 <section id="setup" class="page sub" aria-label="My profile" inert>
   <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>My profile</h1></div>
   <p id="setupNote" class="foot">Add your name and email, then save. Fill needs them.</p>
-  <form id="profile">
+  <form id="profile" autocomplete="off">
     <div class="group">
-      <label class="row"><span class="t">First name</span><input name="firstName" autocomplete="given-name" required></label>
-      <label class="row"><span class="t">Last name</span><input name="lastName" autocomplete="family-name" required></label>
+      <label class="row"><span class="t">First name</span><input name="firstName" required></label>
+      <label class="row"><span class="t">Last name</span><input name="lastName" required></label>
       <label class="row"><span class="t">Preferred name</span><input name="preferredName" placeholder="Optional"></label>
       <label class="row"><span class="t">Email</span><input name="email" type="email" required></label>
       <label class="row"><span class="t">Phone</span><input name="phone" type="tel" placeholder="+44 7700 900123"></label>
       <label class="row"><span class="t">Country</span><input name="country" placeholder="United Kingdom"></label>
       <label class="row"><span class="t">City, country</span><input name="location" placeholder="London, United Kingdom"></label>
-      <label class="row"><span class="t">Street address</span><input name="address" autocomplete="street-address"></label>
+      <label class="row"><span class="t">Street address</span><input name="address"></label>
       <label class="row"><span class="t">Postcode</span><input name="postcode"></label>
       <label class="row"><span class="t">County, state or region</span><input name="region"></label>
     </div>
@@ -202,9 +202,9 @@
 <section id="ask-drafts" class="page sub" aria-label="Draft with Claude" inert>
   <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>Draft with Claude</h1></div>
   <ul class="group">
-      <li class="row"><span class="t"><b>What is sent</b><small>The open questions on the form, the job advert, your work history, education, skills, links and CV. Your CV usually holds your contact details.</small></span></li>
+      <li class="row"><span class="t"><b>What is sent</b><small>The open questions on the form, the text around it such as the advert, and your work history, education, skills, links and CV. Your CV usually holds your contact details.</small></span></li>
       <li class="row"><span class="t"><b>Who gets it</b><small>A small server on this computer, which passes it to Anthropic, the company behind Claude, under your own API account. You pay for that use.</small></span></li>
-      <li class="row"><span class="t"><b>What is not sent</b><small>Questions on visas, pay, health, diversity and the like. Those stay yours to answer.</small></span></li>
+      <li class="row"><span class="t"><b>What is not sent</b><small>Questions it recognises as personal, such as visas, pay, health and diversity. They stay yours to answer. The form and the answers in it are left out of the page text too.</small></span></li>
   </ul>
   <p class="foot">Turn it off any time under Privacy.</p>
   <p role="alert" class="foot red"></p>
@@ -215,7 +215,7 @@
 <section id="ask-jobs" class="page sub" aria-label="Score jobs and make CVs" inert>
   <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>Score jobs and make CVs</h1></div>
   <ul class="group">
-      <li class="row"><span class="t"><b>What is sent</b><small>The link and advert of the job, and your career-ops files, such as your CV and career profile.</small></span></li>
+      <li class="row"><span class="t"><b>What is sent</b><small>The link and text of the job page without its form, and your career-ops files, such as your CV and career profile.</small></span></li>
       <li class="row"><span class="t"><b>Who gets it</b><small>n8n on this computer, which passes it to Anthropic, the company behind Claude, under your own Claude Code account. For a score, Claude also searches the web.</small></span></li>
       <li class="row"><span class="t"><b>Daily job scan</b><small>The same for new jobs once a day, with an email of the results. Only while its switch is on.</small></span></li>
   </ul>

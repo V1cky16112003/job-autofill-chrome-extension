@@ -10,8 +10,8 @@ const status = (t) => ($('status').textContent = t);
 const load = async () => ({ profile: {}, saved: {}, cv: null, ...(await store.get(['profile', 'saved', 'cv', 'jobs'])) });
 
 // ---- talking to the page ----
-let tabId;
-const run = (target, func, ...args) => chrome.scripting.executeScript({ target: { tabId, ...target }, func, args });
+// Always for the tab the work began on: the user may open another one meanwhile.
+const run = (tabId, target, func, ...args) => chrome.scripting.executeScript({ target: { tabId, ...target }, func, args });
 
 // `local` is the address on this computer the job also needs. Chrome only lets us ask right after a click, so it is one question.
 async function connect(local) {
@@ -22,8 +22,7 @@ async function connect(local) {
   const has = (list) => chrome.permissions.contains({ origins: list });
   if (!(await has(origins)) && !(await chrome.permissions.request({ origins })) && !(await has([site])))
     throw new Error('I need permission for this site to fill its form.');
-  tabId = tab.id;
-  await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['engine.js'] });
+  await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ['engine.js'] });
   return tab;
 }
 
@@ -32,7 +31,7 @@ async function askAi(fields, profile, cv) {
   const { n8nToken } = await store.get('n8nToken');
   if (!n8nToken) throw new Error('Paste your token under "n8n connection" to draft answers.');
   // An embedded form has the questions; the page around it has the advert.
-  const texts = await run({ frameIds: [...new Set([0, fields[0].frameId])] }, () => jobFill.jobText());
+  const texts = await run(fields[0].tabId, { frameIds: [...new Set([0, fields[0].frameId])] }, () => jobFill.jobText());
   const jobText = texts.map((t) => t.result ?? '').join('\n\n').slice(0, 30000);
   const questions = fields.map((f, i) => ({
     id: String(i), question: f.label.slice(0, 5000), help: f.help, type: f.type, multiple: f.multiple,
@@ -56,7 +55,7 @@ async function askAi(fields, profile, cv) {
 async function write(fields, cv) {
   for (const frameId of new Set(fields.map((f) => f.frameId))) {
     const here = fields.filter((f) => f.frameId === frameId);
-    const [{ result }] = await run({ frameIds: [frameId] }, (a, c) => jobFill.fill(a, c), here.map(({ id, values }) => ({ id, values })), cv);
+    const [{ result }] = await run(fields[0].tabId, { frameIds: [frameId] }, (a, c) => jobFill.fill(a, c), here.map(({ id, values }) => ({ id, values })), cv);
     for (const f of here) {
       f.done = result?.[f.id] === true;
       f.gone = result?.[f.id] === null;
@@ -75,20 +74,21 @@ async function fillPage(retried = false, note = '') {
   $('results').replaceChildren();
   status('Reading the form…');
   const drafts = await consent.answer('drafts');
-  const cv = activeCv(data, (await connect(drafts && LOCAL.drafts)).url);
+  const { id: tabId, url } = await connect(drafts && LOCAL.drafts);
+  const cv = activeCv(data, url);
   // A company page often embeds the real form. Then ignore the page's own search and newsletter boxes.
-  const all = await run({ allFrames: true }, () => globalThis.jobFill?.known);
+  const all = await run(tabId, { allFrames: true }, () => globalThis.jobFill?.known);
   const known = all.filter((f) => f.result);
   const frameIds = (known.length ? known : all.filter((f) => f.result === false)).map((f) => f.frameId);
-  const ask = async (func) => (await run({ frameIds }, func)).some((f) => f.result);
+  const ask = async (func) => (await run(tabId, { frameIds }, func)).some((f) => f.result);
   if (await ask(() => jobFill.signIn())) return status('Sign in or create your account on this page first. Then press Fill on each step.');
-  const scan = async () => (await run({ frameIds }, () => jobFill.scan())).flatMap(({ frameId, result }) => (result ?? []).map((f) => ({ ...f, frameId })));
+  const scan = async () => (await run(tabId, { frameIds }, () => jobFill.scan())).flatMap(({ frameId, result }) => (result ?? []).map((f) => ({ ...f, frameId, tabId })));
   const steps = await ask(() => jobFill.steps);
   let problem = '';
   let fields = await scan();
   const more = steps ? Object.entries(matchEntries(fields, data.profile)) : [];
   if (more.length) {
-    for (const [kind, count] of more) await run({ frameIds }, (k, n) => jobFill.addEntries(k, n), kind, count);
+    for (const [kind, count] of more) await run(tabId, { frameIds }, (k, n) => jobFill.addEntries(k, n), kind, count);
     fields = await scan();
     const left = Object.entries(matchEntries(fields, data.profile)).filter(([kind]) => fields.some((f) => kind !== 'webAddress' && f.key && ['skills', 'jobTitle', 'schoolName'].includes(f.key)));
     if (left.length) problem = ` Could not add ${left.map(([kind, n]) => `${n} ${kind === 'education' ? 'school' : 'job'}${n > 1 ? 's' : ''}`).join(' and ')}: press Add on the page, then Fill again.`;
@@ -142,7 +142,7 @@ async function fillPage(retried = false, note = '') {
 }
 
 // ---- results ----
-const jump = (f) => make('button', { className: 'jump', type: 'button', onclick: () => run({ frameIds: [f.frameId] }, (id) => jobFill.focus(id), f.id) }, [f.label || 'Unlabelled field', f.item?.title ?? f.item?.school].filter(Boolean).join(' · '));
+const jump = (f) => make('button', { className: 'jump', type: 'button', onclick: () => run(f.tabId, { frameIds: [f.frameId] }, (id) => jobFill.focus(id), f.id) }, [f.label || 'Unlabelled field', f.item?.title ?? f.item?.school].filter(Boolean).join(' · '));
 
 function answerForm(f) {
   const listed = f.options.length > 0 && !f.multiple;
@@ -202,7 +202,15 @@ const n8n = {
     return fetch(...a);
   },
 };
-const connectBoth = () => connect(LOCAL.jobs);
+// How the job buttons read the tab they were pressed on.
+function openJob() {
+  let tab;
+  return {
+    connect: async () => (tab = await connect(LOCAL.jobs)),
+    main: async () => (await run(tab.id, { frameIds: [0] }, () => ({ selection: String(getSelection()), title: document.title, body: document.body.innerText })))[0].result,
+    frames: async () => (await run(tab.id, { allFrames: true }, () => jobFill.jobText())).map((t) => t.result ?? ''),
+  };
+}
 let here; // the active tab's link
 let shown; // the job on screen: always this tab's
 let ringFor; // the score last drawn, so polling does not replay the ring
@@ -249,18 +257,14 @@ $('stop').onclick = async () => {
 
 $('analyse').onclick = () => withConsent('jobs', () => {
   $('analyse').disabled = $('customise').disabled = true;
-  analyseJob(n8n, {
-    connect: connectBoth,
-    main: async () => (await run({ frameIds: [0] }, () => ({ selection: String(getSelection()), title: document.title, body: document.body.innerText })))[0].result,
-    frames: async () => (await run({ allFrames: true }, () => jobFill.jobText())).map((t) => t.result ?? ''),
-  }, showJob);
+  analyseJob(n8n, openJob(), showJob);
 }, { site: true });
 $('customise').onclick = () => withConsent('jobs', () => {
   $('analyse').disabled = $('customise').disabled = true;
   const pasted = $('pasted').value;
   $('pasted').value = '';
   $('pasteBox').open = false;
-  customiseJob(n8n, { connect: connectBoth }, showJob, pasted);
+  customiseJob(n8n, openJob(), showJob, pasted);
 }, { site: true });
 
 async function showCv() {
@@ -322,7 +326,9 @@ async function showDaily(on) {
   clearTimeout(dailyRetry);
   if ((await consent.answer('jobs')) !== true) {
     $('daily').checked = $('daily').disabled = false;
-    $('dailyNote').textContent = 'Asks you first';
+    // An older version may have turned it on, and only n8n knows.
+    const mayRun = (await store.get('n8nToken')).n8nToken && !(await consent.stopped('jobs'));
+    $('dailyNote').textContent = mayRun ? 'Not allowed here. If it was on before, it still runs in n8n' : 'Asks you first';
     return;
   }
   $('daily').disabled = true;
@@ -362,6 +368,7 @@ async function fill() {
 }
 $('fill').onclick = fill;
 
+let savedProfile; // as this form was filled in
 $('profile').onsubmit = async (e) => {
   e.preventDefault();
   const form = e.target;
@@ -369,7 +376,11 @@ $('profile').onsubmit = async (e) => {
   for (const list of ['jobs', 'education'])
     profile[list] = [...$(list).children].map((row) => Object.fromEntries([...row.querySelectorAll('[data-key]')].map((i) => [i.dataset.key, i.type === 'checkbox' ? i.checked : i.value.trim()])));
   try {
-    await store.set({ profile });
+    await store.update('profile', (now) => {
+      if (JSON.stringify(now ?? {}) !== savedProfile) throw new Error('it was changed in another window. Close this panel and open it again to see that, then make your change');
+      return profile;
+    });
+    savedProfile = JSON.stringify(profile);
     $('profileNote').textContent = '';
   } catch (err) {
     $('profileNote').textContent = `Not saved: ${err.message}`;
@@ -405,6 +416,7 @@ $('dropDamaged').onclick = async () => {
 };
 
 const { profile } = await load();
+savedProfile = JSON.stringify(profile);
 for (const i of $('profile').elements) if (i.name in profile) i.type === 'checkbox' ? (i.checked = profile[i.name]) : (i.value = profile[i.name]);
 for (const list of ['jobs', 'education']) for (const row of profile[list] ?? []) addRow(list, row);
 showMe(profile);

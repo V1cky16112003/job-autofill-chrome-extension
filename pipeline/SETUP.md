@@ -273,4 +273,4 @@ Log out and in: one email arrives (after scoring, which can take hours). An hour
 - Only one error email per day is sent for failures inside a run.
 - The webhooks workflow keeps no executions, because they hold the advert and the token. An install from before this change: open the workflow's **Settings** in n8n and set **Save failed production executions** to **Do not save**, or import the file again.
 - The daily scan is off until you turn on **Daily job scan** in the panel. An install that already ran it stays on.
-- Files of finished jobs in the spool folder are deleted after 7 days.
+- Files of finished jobs in the spool folder are deleted once they are 7 days old, the next time a job or a daily scan runs.

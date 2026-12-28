@@ -31,7 +31,7 @@ Open questions can be drafted by Claude through a small backend on your computer
 
 The first start makes a token in `~/.job-pipeline/token`. Paste it once under **n8n connection**. If you already have a token there for n8n, put that one in the file instead. Then press **Draft open questions with Claude** after a Fill, or turn it on under **Privacy**. Chrome asks you to allow `127.0.0.1`, which is this computer. API use is billed to your Claude Console account.
 
-A draft request holds your work history, education, skills, links, CV and the advert. Your address and phone number are sent only if your CV has them.
+A draft request holds the open questions, your work history, education, skills, links and CV, and the text of the page outside the form, which is usually the advert. Your address and phone number are sent only if your CV has them.
 
 ## Analyse job and Customise CV (optional)
 
@@ -41,7 +41,7 @@ Both buttons need n8n running on this computer with the webhooks workflow active
 
 An advert is written by a stranger, so Claude works behind a fence: no shell, no web page fetching, no plugins or connectors, and no access to keys, `.git`, your `documents/` folder or your contacts. For a score it can search the web and write in one temporary folder; for a CV it can only read. The scripts that save the report and build the PDF are run by this app, not by Claude. This lowers the risk of a hostile advert. It does not remove it: a CV keeps only links that are in your own files, but Claude can still read your career-ops files, and a web search for a score is sent to a search engine.
 
-Job files in `~/.job-pipeline/spool` are deleted after 7 days. The reports and CVs in your career-ops data folder stay.
+Job files in `~/.job-pipeline/spool` are deleted once they are 7 days old, the next time a job or a daily scan runs. The reports, CVs, adverts (`jds/`) and job records (`pipeline-state/`) in your career-ops data folder stay until you delete them.
 
 **Daily job scan** under Settings turns the once-a-day scan and its email on or off. It is off until you turn it on, because each scored job uses your Claude plan. n8n must be running to change it. The choice is kept on this computer. Switching off lets a scan or score already in progress finish, then stops. Switching on takes effect at the next hourly check, or when n8n next starts.
 
@@ -49,13 +49,13 @@ Job files in `~/.job-pipeline/spool` are deleted after 7 days. The reports and C
 
 - It never submits, never ticks legal agreements and never replaces text already in a field.
 - It skips boxes you cannot see (see-through, off the page, cut off or tiny), so a page cannot collect your details with hidden ones. A page can still disguise a box in other ways, such as covering it or matching its colours. On a page that cannot scroll, close the pop-up first and press Fill again. The list under **Filled** names every box it filled.
-- Visa, pay, diversity and similar questions never go to the AI. They use your saved answer or stay blank.
+- Questions it recognises as personal, such as visas, pay, health and diversity, never go to the AI. They use your saved answer or stay blank. It knows many wordings, not every one: check what a draft says.
 - Nothing goes to Claude or n8n until you allow that feature. Drafts, and job scores with CVs, are separate choices you can turn off under **Privacy**.
 - Job sites may upload your CV, or save typed answers as a draft, as soon as fields are filled and before you submit.
 
 ## Your data
 
-Your profile, CV, saved answers, job results and n8n token are encrypted in this Chrome profile (AES-256-GCM; the key is locked with your passphrase through PBKDF2-SHA256, 600,000 rounds). The extension has no accounts, ads or tracking, and its makers receive nothing. It reads the address of the open tab to show the right job, and saves it only for jobs you analyse or make a CV for.
+Your profile, CV, saved answers, job results and n8n token are encrypted in this Chrome profile (AES-256-GCM; the key is locked with your passphrase through PBKDF2-SHA256, 600,000 rounds). The extension has no accounts, ads or tracking, and its makers receive nothing. It reads the address of the open tab to show the right job, and saves the address and title only for jobs you analyse or use a custom CV for. It reads the page itself when you press **Fill**, **Analyse job** or **Customise CV**.
 
 Under **Privacy** you can lock the panel, change the passphrase, or delete everything the extension holds, with the site permissions you gave it. Deleting does not touch your career-ops files, n8n, `~/.job-pipeline`, or anything already sent to a job site or Claude.
 
@@ -64,6 +64,7 @@ What encryption does not do:
 - It does not protect against malware, or someone using your computer, while the panel is unlocked.
 - Someone who copies your Chrome files can guess a weak passphrase. A few random words are hard to guess.
 - If you used a version without encryption, old copies can stay in Chrome's files until Chrome cleans them up. To clear them now, note down your profile, then remove the extension and add it again.
+- Changing the passphrase does not change the key it locks. Someone with an older copy of your Chrome files and the old passphrase can still read newer copies. If that may have happened, delete everything and start again.
 - An older version cannot read the encrypted data.
 
 ## Files

@@ -81,7 +81,10 @@ export function createStore({ local, session, locks = navigator.locks, rounds = 
       if (!(name in NAMES)) continue;
       if (!isSealed(value)) { found[name] = value; continue; }
       const key = await dataKey(); // locked is an error, not an empty profile
-      try { found[name] = await decrypt(key, name, value); } catch { damaged.add(name); }
+      try {
+        found[name] = await decrypt(key, name, value);
+        damaged.delete(name); // replaced from another window
+      } catch { damaged.add(name); }
     }
     return found;
   }
@@ -116,9 +119,11 @@ export function createStore({ local, session, locks = navigator.locks, rounds = 
       await session.set({ key: toText(raw) });
     }),
 
-    async unlock(passphrase) {
-      await session.set({ key: toText(await openVault(passphrase, (await local.get('vault')).vault)) });
-    },
+    unlock: (passphrase) => alone(async () => {
+      const { vault } = await local.get('vault');
+      if (!vault) throw new Error('Everything was deleted in another window. Close this panel and open it again.');
+      await session.set({ key: toText(await openVault(passphrase, vault)) });
+    }),
 
     lock: () => session.remove('key'),
 
@@ -148,8 +153,9 @@ export function createStore({ local, session, locks = navigator.locks, rounds = 
       return next;
     }),
 
-    /** The user's own choice to give up on what cannot be read. */
+    /** The user's own choice to give up on what cannot be read. Tried once more: another window may have replaced it. */
     dropDamaged: () => alone(async () => {
+      await read([...damaged]);
       await local.remove([...damaged]);
       damaged.clear();
     }),

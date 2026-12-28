@@ -156,7 +156,13 @@ test('a damaged or swapped item is named, left alone and does not stop the rest'
     const before = structuredClone(s.local.data.cv);
     await assert.rejects(s.store.set({ cv }), /CV cannot be read, so nothing was saved over it/);
     assert.deepEqual(s.local.data.cv, before);
+    // Another window gave up on it and saved a new one: this window must neither block nor delete that.
+    const other = s.another();
+    await other.settle();
+    await other.dropDamaged();
+    await other.set({ cv: { name: 'new.pdf' } });
     await s.store.dropDamaged();
+    assert.deepEqual(await s.store.get('cv'), { cv: { name: 'new.pdf' } });
     await s.store.set({ cv });
     assert.deepEqual(await s.store.get('cv'), { cv });
   }
@@ -193,6 +199,12 @@ test('delete everything leaves nothing, and starts as new', async () => {
   await s.store.wipe();
   assert.deepEqual([s.local.data, s.session.data], [{}, {}]);
   assert.equal(await s.store.state(), 'new');
+  // Unlocking in one window while another deletes: no key is left for data nobody could open later.
+  await s.store.create(PASS);
+  await s.store.lock();
+  const results = await Promise.allSettled([s.another().wipe(), s.store.unlock(PASS)]);
+  assert.match(results[1].reason.message, /deleted in another window/);
+  assert.deepEqual(s.session.data, {});
 });
 
 test('agreement: each feature is its own choice, and new wording asks again', async () => {

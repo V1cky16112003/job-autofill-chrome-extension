@@ -15,7 +15,9 @@ export function createConsent({ local, permissions }) {
   }
   return {
     answer,
-    record: (name, yes) => local.set({ [slot(name)]: { yes, text: TEXT[name], on: new Date().toISOString().slice(0, 10) } }),
+    /** `stopped`: n8n confirmed that nothing of this feature runs there any more. */
+    record: (name, yes, stopped = false) => local.set({ [slot(name)]: { yes, stopped, text: TEXT[name], on: new Date().toISOString().slice(0, 10) } }),
+    stopped: async (name) => !!(await local.get(slot(name)))[slot(name)]?.stopped,
     /** Every request to this computer passes here first. */
     async check(name) {
       if ((await answer(name)) !== true) throw final(`Turn on "${TITLES[name]}" under Privacy first.`);

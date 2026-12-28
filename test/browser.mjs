@@ -12,7 +12,8 @@ export const tempDir = (name) => mkdtempSync(path.join(tmpdir(), `jobfill-${name
 /** A Chrome profile with the extension loaded, and the address of its panel. */
 export async function launch({ dir = tempDir('profile'), ext = extension, ...options } = {}) {
   const ctx = await chromium.launchPersistentContext(dir, {
-    ...browserOptions, headless: true, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`], ...options,
+    ...browserOptions, headless: true, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
+    ...(process.env.PANEL_SHOTS && { deviceScaleFactor: 2 }), ...options,
   });
   const worker = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'));
   return { ctx, dir, panelUrl: `chrome-extension://${new URL(worker.url()).host}/panel.html` };

@@ -80,13 +80,13 @@ export async function unlocked() {
 }
 
 // ---- asking before an AI feature is used ----
-let agreed = () => {}; // what to do after Allow
-/** Runs `go` if the feature is allowed; otherwise asks first, and runs it after Allow. `site`: it also needs the open page. */
+let waiting; // what to do after Allow, and the page it was asked for
+const samePage = (a, b) => a?.id === b?.id && a?.url === b?.url;
+/** Runs `go` if the feature is allowed; otherwise asks first, and runs it after Allow. `site`: it works on the open page. */
 export async function withConsent(name, go = () => {}, { site = false, from = '' } = {}) {
   if ((await consent.answer(name)) === true) return go();
   const page = $(`ask-${name}`);
-  agreed = go;
-  page.dataset.site = site ? 'yes' : '';
+  waiting = { go, site, tab: site ? await activeTab() : undefined };
   page.querySelector('.back').dataset.back = from;
   page.querySelector('[role=alert]').textContent = '';
   openPage(page.id);
@@ -97,20 +97,27 @@ export const onConsent = (work) => listeners.push(work);
 
 for (const name of Object.keys(LOCAL)) {
   const page = $(`ask-${name}`);
-  page.querySelector('.main').onclick = async () => {
-    // Chrome only lets us ask right after a click, so everything this feature needs is asked for at once.
-    const origins = [LOCAL[name]];
-    const { url } = (page.dataset.site && (await activeTab())) || {};
-    if (/^https:/.test(url ?? '')) origins.push(`${new URL(url).origin}/*`);
-    if (!(await chrome.permissions.request({ origins }))) {
-      page.querySelector('[role=alert]').textContent = 'Chrome has to allow this too, so nothing was turned on.';
-      return;
+  const allow = page.querySelector('.main');
+  allow.onclick = async () => {
+    allow.disabled = true; // one press, one job
+    try {
+      const { go, site, tab } = waiting;
+      // Chrome only lets us ask right after a click, so everything this feature needs is asked for at once.
+      const origins = [LOCAL[name]];
+      if (/^https:/.test(tab?.url ?? '')) origins.push(`${new URL(tab.url).origin}/*`);
+      if (!(await chrome.permissions.request({ origins }))) throw new Error('Chrome has to allow this too, so nothing was turned on.');
+      await consent.record(name, true);
+      await showSwitches();
+      goBack();
+      for (const work of listeners) work(name);
+      // The press was meant for the page that was open then.
+      if (!site || samePage(tab, await activeTab())) go();
+      else $('status').textContent = 'Allowed. You changed page meanwhile, so nothing was read or filled. Press the button again on the page you want.';
+    } catch (err) {
+      page.querySelector('[role=alert]').textContent = err.message;
+    } finally {
+      allow.disabled = false;
     }
-    await consent.record(name, true);
-    await showSwitches();
-    goBack();
-    for (const work of listeners) work(name);
-    agreed();
   };
   page.querySelector('.no').onclick = async () => {
     await consent.record(name, false);
@@ -129,20 +136,25 @@ for (const name of Object.keys(LOCAL)) {
 
 const within = (ms, work) => Promise.race([work.then(() => true, () => false), new Promise((ok) => setTimeout(ok, ms, false))]);
 /** Stops the running job and the daily scan. False if n8n did not confirm it in time. */
-const stopN8n = () => {
-  const n8n = { fetch: (...a) => fetch(...a), storage: store };
+async function stopN8n(n8nToken) {
+  if (!n8nToken || !(await chrome.permissions.contains({ origins: [LOCAL.jobs] }))) return false;
+  const n8n = { fetch: (...a) => fetch(...a), storage: { get: async () => ({ n8nToken }) } };
   return within(8000, stopJobs(n8n).then(() => dailyScan(n8n, false)));
-};
+}
 const STILL_ON = 'The daily scan could not be reached. If it is on, stop it in n8n.';
 
 async function withdraw(name) {
   await consent.record(name, false);
   await showSwitches();
-  if (name === 'jobs' && (await store.get('n8nToken')).n8nToken) {
+  const { n8nToken } = await store.get('n8nToken');
+  if (name === 'jobs' && n8nToken) {
     $('privacyNote').textContent = 'Stopping the running job and the daily scan…';
-    $('privacyNote').textContent = (await stopN8n()) ? 'Turned off. The daily scan is off too.' : `Turned off here. ${STILL_ON}`;
+    const stopped = await stopN8n(n8nToken);
+    $('privacyNote').textContent = stopped ? 'Turned off. The daily scan is off too.' : `Turned off here. ${STILL_ON}`;
+    if (stopped && (await consent.answer(name)) !== true) await consent.record(name, false, true);
   }
-  await chrome.permissions.remove({ origins: [LOCAL[name]] }).catch(() => {});
+  // Unless it was turned on again meanwhile.
+  if ((await consent.answer(name)) !== true) await chrome.permissions.remove({ origins: [LOCAL[name]] }).catch(() => {});
   for (const work of listeners) work(name);
 }
 async function showSwitches() {
@@ -151,7 +163,15 @@ async function showSwitches() {
 showSwitches();
 
 // ---- Privacy page ----
-$('lock').onclick = () => store.lock();
+// A CV opened with Preview is a tab of its own, which locking would leave readable.
+async function closePreviews() {
+  const tabs = await chrome.tabs.query({});
+  await Promise.all(tabs.filter((t) => t.url?.startsWith(`blob:${location.origin}/`)).map((t) => chrome.tabs.remove(t.id).catch(() => {})));
+}
+$('lock').onclick = async () => {
+  await closePreviews();
+  await store.lock();
+};
 
 $('change').onsubmit = async (e) => {
   e.preventDefault();
@@ -180,12 +200,17 @@ $('eraseNow').onclick = async () => {
   $('eraseNow').disabled = busy = true;
   $('eraseNote').textContent = 'Deleting…';
   try {
+    const hadToken = 'n8nToken' in (await local.get('n8nToken'));
+    const { n8nToken } = isOpen ? await store.get('n8nToken') : {};
+    const wasStopped = await consent.stopped('jobs');
+    await closePreviews();
+    // First, so that closing the panel now cannot leave anything behind.
+    await store.wipe();
     let note = 'Everything saved here was deleted.';
-    if ((await consent.answer('jobs')) === true && !(isOpen && (await stopN8n()))) note += ` ${STILL_ON}`;
+    if (!(await stopN8n(n8nToken)) && hadToken && !wasStopped) note += ` ${STILL_ON}`;
     const { host_permissions: always } = chrome.runtime.getManifest();
     const { origins = [] } = await chrome.permissions.getAll();
     for (const origin of origins) if (!always.includes(origin)) await chrome.permissions.remove({ origins: [origin] }).catch(() => {});
-    await store.wipe();
     sessionStorage.note = note;
     location.reload();
   } catch (err) {

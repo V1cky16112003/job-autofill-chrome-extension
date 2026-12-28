@@ -77,6 +77,10 @@ test('nothing readable is stored, and a restart locks the panel', async (t) => {
   await panel.click('#choose .main');
   await panel.waitForSelector('body:not(.gated)');
 
+  // Typed by hand first: Chrome must not keep its own copy of what is typed.
+  for (const name of ['firstName', 'lastName', 'email']) await panel.locator(`[name=${name}]`).pressSequentially(DATA.profile[name]);
+  await panel.click('text=Save profile');
+  await panel.waitForSelector('#setup:not(.open)');
   await save(panel, DATA);
   assert.deepEqual(await read(panel, NAMES), DATA);
   const kept = JSON.stringify(await stored(panel));
@@ -134,6 +138,7 @@ test('an older install is encrypted, keeps every value and has to agree first', 
   const now = JSON.stringify(await stored(panel));
   assert.deepEqual(SECRETS.filter((word) => now.includes(word)), []);
   assert.equal(await panel.isHidden('#trouble'), true);
+  assert.match(await panel.textContent('#dailyNote'), /it still runs in n8n/, 'never shown as off');
   // The old "Draft with Claude" tick does not count as agreement.
   assert.equal(await panel.isChecked('#allow-drafts'), false);
   assert.deepEqual(sent, []);
@@ -149,7 +154,7 @@ test('nothing goes to this computer before Allow, and "Not now" is respected', a
   const job = await session.ctx.newPage();
   await job.goto(url);
   await job.bringToFront();
-  await panel.waitForFunction(() => document.getElementById('dailyNote').textContent === 'Asks you first');
+  await panel.waitForFunction(() => /^Not allowed here\. If it was on before, it still runs/.test(document.getElementById('dailyNote').textContent));
 
   const asks = async (selector, page) => {
     await press(panel, selector);
@@ -258,10 +263,17 @@ test('two windows lock together, and the passphrase can be changed', async (t) =
   await change(PASSPHRASE, 'another good passphrase');
   await panel.waitForFunction(() => /Passphrase changed/.test(document.getElementById('privacyNote').textContent));
 
+  // An opened CV is a tab of its own: it goes too.
+  await panel.bringToFront();
+  await press(panel, '[data-open=original]');
+  const [cv] = await Promise.all([session.ctx.waitForEvent('page'), press(panel, '#previewOriginal')]);
+  const closed = cv.waitForEvent('close');
   await press(panel, '#lock');
+  await closed;
   for (const page of [panel, other]) {
     await page.waitForSelector('#unlock:visible');
     assert.doesNotMatch(await page.content(), /Alexandrina|55123|t0ken/);
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll('input:not([type=checkbox]), textarea')].map((i) => i.value).join('')), '');
   }
   await panel.bringToFront();
   await panel.fill('#unlock [name=passphrase]', 'another good passphrase');
@@ -325,5 +337,93 @@ test('Delete everything leaves nothing behind, from the Privacy page and without
     assert.match(await panel.textContent('#welcomeNote'), locked ? /deleted\. The daily scan could not be reached/ : /deleted\.$/);
     if (!locked) assert.deepEqual(sent.filter((r) => r.body).map((r) => r.body.action), ['stop', 'daily-off']);
   }
+});
+
+test('Allow does nothing to a page opened after the question', async (t) => {
+  const session = await launch();
+  t.after(() => session.ctx.close());
+  const { panel, sent } = await openPanel(session, { reply: () => ({ id: 'j1', state: 'running' }) });
+  await firstRun(panel);
+  await save(panel, { profile: DATA.profile, cv: DATA.cv, n8nToken: DATA.n8nToken });
+  await panel.reload();
+  await panel.waitForSelector('body:not(.gated)');
+  const asked = await session.ctx.newPage();
+  await asked.goto(url);
+  await asked.bringToFront();
+  await press(panel, '#analyse');
+  await panel.waitForSelector('#ask-jobs.open');
+  const other = await session.ctx.newPage();
+  await other.goto('https://jobs.lever.co/other/2');
+  await other.bringToFront();
+  await press(panel, '#ask-jobs .main');
+  await panel.waitForFunction(() => /You changed page meanwhile/.test(document.getElementById('status').textContent));
+  assert.equal(await panel.isChecked('#allow-jobs'), true);
+  await panel.waitForTimeout(600); // a request would have gone by now
+  assert.deepEqual(sent.filter((r) => r.body), []);
+});
+
+test('a Fill keeps to the tab it began on', async (t) => {
+  const session = await launch();
+  t.after(() => session.ctx.close());
+  const { panel } = await openPanel(session);
+  let answer;
+  await session.ctx.route('http://127.0.0.1:8787/**', async (route) => {
+    await new Promise((ok) => { answer = ok; });
+    await route.fulfill({ json: { answers: [{ id: '0', values: ['For the first employer'] }] } });
+  });
+  await firstRun(panel);
+  await save(panel, { profile: DATA.profile, n8nToken: DATA.n8nToken });
+  await agree(panel, 'drafts', 'jobs');
+  await panel.reload();
+  await panel.waitForSelector('body:not(.gated)');
+  const [first, second] = [await session.ctx.newPage(), await session.ctx.newPage()];
+  await first.goto(url);
+  await second.goto('https://jobs.lever.co/other/2');
+  const fill = async (page) => {
+    await page.bringToFront();
+    await press(panel, '#fill');
+    await panel.waitForFunction(() => /Drafting/.test(document.getElementById('status').textContent));
+    while (!answer) await new Promise((ok) => setTimeout(ok, 20));
+  };
+  const finish = async () => {
+    answer();
+    answer = undefined;
+    await panel.waitForFunction(() => !document.getElementById('fill').disabled);
+  };
+  await fill(second);
+  await finish();
+  await second.fill('#c', '');
+  await fill(first);
+  await second.bringToFront();
+  await press(panel, '#analyse');
+  await panel.waitForTimeout(400);
+  await finish();
+  assert.equal(await first.inputValue('#c'), 'For the first employer');
+  assert.equal(await second.inputValue('#c'), '');
+});
+
+test('a profile changed in another window is not undone', async (t) => {
+  const session = await launch();
+  t.after(() => session.ctx.close());
+  const { panel } = await openPanel(session);
+  await firstRun(panel);
+  await save(panel, DATA);
+  await panel.reload();
+  const other = (await openPanel(session)).panel;
+  for (const page of [panel, other]) await page.waitForFunction(() => document.getElementById('hello').textContent === 'Alexandrina Morganstern');
+  const change = async (page, phone) => {
+    await page.bringToFront();
+    await press(page, '[data-open=setup]');
+    await page.fill('[name=phone]', phone);
+    await page.click('text=Save profile');
+  };
+  await change(other, '111');
+  await other.waitForSelector('#setup:not(.open)');
+  await change(panel, '222');
+  await panel.waitForFunction(() => /changed in another window/.test(document.getElementById('profileNote').textContent));
+  assert.equal((await read(panel, 'profile')).profile.phone, '111');
+  await change(other, '333'); // its own next change is fine
+  await other.waitForSelector('#setup:not(.open)');
+  assert.equal((await read(panel, 'profile')).profile.phone, '333');
 });
 });

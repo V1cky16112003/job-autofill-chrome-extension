@@ -185,7 +185,7 @@ test('the token is not inside the stored profile', async () => {
   const input = html.match(/<input id="token"[^>]*>/)?.[0];
   assert.ok(input, 'there is a token field');
   assert.doesNotMatch(input, /\b(name|form)=/);
-  assert.ok(!html.match(/<form id="profile">[\s\S]*?<\/form>/)[0].includes(input));
+  assert.ok(!html.match(/<form id="profile"[^>]*>[\s\S]*?<\/form>/)[0].includes(input));
 });
 
 test('Fill uploads the tailored CV when there is one', async (t) => {
