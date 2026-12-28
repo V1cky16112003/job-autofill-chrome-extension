@@ -207,7 +207,7 @@ Start `n8n start`, open `http://localhost:5678`, make the owner account. For eac
 3. Make a token: `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`
 4. n8n credential **Header Auth**: name `X-Pipeline-Token`, value = the token. Select it on **both** webhook nodes.
 5. **Publish** both workflows.
-6. In the extension (load `extension/` unpacked), paste the token under **n8n connection**. For AI drafts, also save it as the only line of `~/.job-pipeline/token`.
+6. In the extension (load `extension/` unpacked), paste the token under **n8n connection**. Turn on **Analyse job and Customise CV** under **Privacy** and allow `127.0.0.1` when Chrome asks. For AI drafts, also save it as the only line of `~/.job-pipeline/token`.
 
 The password and token stay in n8n, the extension and that file, never in a repo. If you export a workflow back into this repo, delete the `credentials` blocks and restore the placeholders; `npm test` checks this.
 

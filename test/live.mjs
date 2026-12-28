@@ -1,13 +1,11 @@
 // Runs the real extension on live forms with made-up details: node test/live.mjs [url ...]
 // Every request that could send data to a site is blocked, so nothing can be uploaded or submitted.
-import { chromium } from 'playwright';
-import { browserOptions } from './browser.mjs';
-import { mkdtempSync } from 'node:fs';
+import { agree, extension, firstRun, launch, save, withLocalAccess } from './browser.mjs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer } from '../server/server.js';
 
-const ext = path.resolve(process.env.JOBFILL_EXT ?? path.join(import.meta.dirname, '../extension'));
+const ext = withLocalAccess(path.resolve(process.env.JOBFILL_EXT ?? extension));
 const urls = process.argv.slice(2);
 if (!urls.length) throw new Error('Give one or more application form URLs');
 
@@ -18,9 +16,7 @@ const server = createServer(TOKEN, async ({ questions }) => {
   return questions.map((q) => ({ id: q.id, values: [q.options?.[0] ?? 'Test answer'] }));
 }).listen(8787, '127.0.0.1');
 
-const ctx = await chromium.launchPersistentContext(mkdtempSync(path.join(tmpdir(), 'jobfill-')), {
-  ...browserOptions, headless: true, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
-});
+const { ctx, panelUrl } = await launch({ ext });
 const blocked = [];
 await ctx.route(/^https:/, (route) => {
   const r = route.request();
@@ -30,14 +26,15 @@ await ctx.route(/^https:/, (route) => {
   blocked.push(route.request().url().slice(0, 90));
   return route.abort();
 });
-const worker = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'));
 const panel = await ctx.newPage();
-await panel.goto(`chrome-extension://${new URL(worker.url()).host}/panel.html`);
-await panel.evaluate((n8nToken) => chrome.storage.local.set({
-  n8nToken,
-  profile: { firstName: 'Test', lastName: 'Person', email: 'test@example.com', phone: '+44 7700 900123', country: 'United Kingdom', location: 'London, United Kingdom', linkedin: 'https://linkedin.com/in/test', github: 'https://github.com/test', website: 'https://example.com', company: 'Example Ltd', useAi: true },
+await panel.goto(panelUrl);
+await firstRun(panel);
+await save(panel, {
+  n8nToken: TOKEN,
+  profile: { firstName: 'Test', lastName: 'Person', email: 'test@example.com', phone: '+44 7700 900123', country: 'United Kingdom', location: 'London, United Kingdom', linkedin: 'https://linkedin.com/in/test', github: 'https://github.com/test', website: 'https://example.com', company: 'Example Ltd' },
   cv: { name: 'test-cv.pdf', base64: btoa('%PDF-1.4 test') }, saved: {},
-}), TOKEN);
+});
+await agree(panel, 'drafts');
 for (const url of urls) {
   console.log('\n===', url);
   const job = await ctx.newPage();

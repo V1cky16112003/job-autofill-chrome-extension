@@ -1,42 +1,26 @@
 import { norm, resolve, checkAnswer, draftFacts, isConsent, matchEntries, wrongCountry } from './match.js';
+import { LOCAL } from './consent.js';
+import { activeTab, consent, onConsent, store, unlocked, withConsent } from './gate.js';
 import { activeCv, analyseJob, CUT_OFF, customiseJob, cvNote, dailyScan, jobFor, newestCv, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv } from './job.js';
+import { NAMES } from './store.js';
+import { $, make, openPage } from './ui.js';
 
-const $ = (id) => document.getElementById(id);
+const problems = await unlocked();
 const status = (t) => ($('status').textContent = t);
-const load = async () => ({ profile: {}, saved: {}, cv: null, ...(await chrome.storage.local.get(['profile', 'saved', 'cv', 'jobs'])) });
-const make = (tag, props, ...kids) => {
-  const el = Object.assign(document.createElement(tag), props);
-  el.append(...kids);
-  return el;
-};
-
-// ---- pages, as in iOS Settings ----
-let opener; // the row that opened the page, so Back returns focus to it
-function openPage(id) {
-  for (const page of document.querySelectorAll('.sub')) {
-    page.classList.toggle('open', page.id === id);
-    page.inert = page.id !== id;
-  }
-  document.body.classList.toggle('pushed', !!id);
-  $('root').inert = $('dock').inert = !!id;
-  if (id) $(id).scrollTop = 0;
-  (id ? $(id).querySelector('.back') : opener)?.focus({ preventScroll: true });
-}
-for (const row of document.querySelectorAll('[data-open]')) row.onclick = () => openPage((opener = row).dataset.open);
-for (const back of document.querySelectorAll('.back')) back.onclick = () => openPage();
-document.addEventListener('keydown', (e) => e.key === 'Escape' && document.body.classList.contains('pushed') && openPage());
+const load = async () => ({ profile: {}, saved: {}, cv: null, ...(await store.get(['profile', 'saved', 'cv', 'jobs'])) });
 
 // ---- talking to the page ----
 let tabId;
 const run = (target, func, ...args) => chrome.scripting.executeScript({ target: { tabId, ...target }, func, args });
 
-const activeTab = async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
-
-async function connect() {
+// `local` is the address on this computer the job also needs. Chrome only lets us ask right after a click, so it is one question.
+async function connect(local) {
   const tab = await activeTab();
   if (!/^https:/.test(tab?.url ?? '')) throw new Error('Open a job application page first.');
-  const origins = [`${new URL(tab.url).origin}/*`];
-  if (!(await chrome.permissions.contains({ origins })) && !(await chrome.permissions.request({ origins })))
+  const site = `${new URL(tab.url).origin}/*`;
+  const origins = local ? [site, local] : [site];
+  const has = (list) => chrome.permissions.contains({ origins: list });
+  if (!(await has(origins)) && !(await chrome.permissions.request({ origins })) && !(await has([site])))
     throw new Error('I need permission for this site to fill its form.');
   tabId = tab.id;
   await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['engine.js'] });
@@ -44,7 +28,8 @@ async function connect() {
 }
 
 async function askAi(fields, profile, cv) {
-  const { n8nToken } = await chrome.storage.local.get('n8nToken');
+  await consent.check('drafts');
+  const { n8nToken } = await store.get('n8nToken');
   if (!n8nToken) throw new Error('Paste your token under "n8n connection" to draft answers.');
   // An embedded form has the questions; the page around it has the advert.
   const texts = await run({ frameIds: [...new Set([0, fields[0].frameId])] }, () => jobFill.jobText());
@@ -89,7 +74,8 @@ async function fillPage(retried = false, note = '') {
   }
   $('results').replaceChildren();
   status('Reading the form…');
-  const cv = activeCv(data, (await connect()).url);
+  const drafts = await consent.answer('drafts');
+  const cv = activeCv(data, (await connect(drafts && LOCAL.drafts)).url);
   // A company page often embeds the real form. Then ignore the page's own search and newsletter boxes.
   const all = await run({ allFrames: true }, () => globalThis.jobFill?.known);
   const known = all.filter((f) => f.result);
@@ -133,7 +119,7 @@ async function fillPage(retried = false, note = '') {
     return fillPage(true, note);
   }
 
-  if (unknown.length && data.profile.useAi) {
+  if (unknown.length && drafts) {
     status(`Drafting ${unknown.length} answers with Claude…`);
     try {
       const answers = await askAi(unknown, data.profile, cv);
@@ -149,6 +135,8 @@ async function fillPage(retried = false, note = '') {
   }
   for (const f of unknown) if (!f.done) f.reason ??= 'Needs your answer';
   show(fields);
+  // Offered until it is answered once. After "Not now" it waits under Privacy.
+  if (unknown.length && drafts === undefined) $('results').prepend(make('div', { className: 'group offer' }, make('button', { type: 'button', className: 'row blue', onclick: () => withConsent('drafts', fill, { site: true }) }, 'Draft open questions with Claude…')));
   $('results').scrollIntoView();
   status(`${fields.filter((f) => f.done).length} of ${fields.length} fields filled. ${steps ? 'Check them, press Save and Continue yourself, then press Fill again on the next step.' : 'Check them, then submit yourself.'}${note}${problem}`);
 }
@@ -168,8 +156,9 @@ function answerForm(f) {
       f.values = [input.value];
       await write([f], null);
       if (!f.done) return status(f.reason);
-      const { saved } = await load();
-      await chrome.storage.local.set({ saved: { ...saved, [norm(f.label)]: f.values } });
+      try {
+        await store.update('saved', (now) => ({ ...now, [norm(f.label)]: f.values }));
+      } catch (err) { return status(`Filled, but not remembered: ${err.message}`); }
       f.source = 'saved';
       e.target.closest('li').replaceChildren(jump(f), make('small', {}, 'Filled and remembered for this exact question'));
       showSaved();
@@ -197,9 +186,7 @@ async function showSaved() {
       className: 'red',
       ariaLabel: `Delete the answer to: ${q}`,
       onclick: async () => {
-        const now = (await load()).saved;
-        delete now[q];
-        await chrome.storage.local.set({ saved: now });
+        await store.update('saved', ({ [q]: gone, ...rest }) => rest);
         showSaved();
       },
     }, 'Delete'))),
@@ -207,7 +194,15 @@ async function showSaved() {
 }
 
 // ---- this job ----
-const n8n = { fetch: (...a) => fetch(...a), storage: chrome.storage.local };
+const n8n = {
+  storage: store,
+  // Nothing reaches n8n unless the user allowed it.
+  async fetch(...a) {
+    await consent.check('jobs');
+    return fetch(...a);
+  },
+};
+const connectBoth = () => connect(LOCAL.jobs);
 let here; // the active tab's link
 let shown; // the job on screen: always this tab's
 let ringFor; // the score last drawn, so polling does not replay the ring
@@ -252,21 +247,21 @@ $('stop').onclick = async () => {
   try { await stopJobs(n8n); } catch (e) { $('jobStatus').textContent = e.message; $('stop').disabled = false; }
 };
 
-$('analyse').onclick = () => {
+$('analyse').onclick = () => withConsent('jobs', () => {
   $('analyse').disabled = $('customise').disabled = true;
   analyseJob(n8n, {
-    connect,
+    connect: connectBoth,
     main: async () => (await run({ frameIds: [0] }, () => ({ selection: String(getSelection()), title: document.title, body: document.body.innerText })))[0].result,
     frames: async () => (await run({ allFrames: true }, () => jobFill.jobText())).map((t) => t.result ?? ''),
   }, showJob);
-};
-$('customise').onclick = () => {
+}, { site: true });
+$('customise').onclick = () => withConsent('jobs', () => {
   $('analyse').disabled = $('customise').disabled = true;
   const pasted = $('pasted').value;
   $('pasted').value = '';
   $('pasteBox').open = false;
-  customiseJob(n8n, { connect }, showJob, pasted);
-};
+  customiseJob(n8n, { connect: connectBoth }, showJob, pasted);
+}, { site: true });
 
 async function showCv() {
   const data = await load();
@@ -295,7 +290,7 @@ chrome.storage.onChanged.addListener((changes) => (changes.jobs || changes.cv) &
 chrome.tabs.onActivated.addListener(() => showTab());
 chrome.tabs.onUpdated.addListener((id, changes) => changes.url && showTab());
 chrome.windows?.onFocusChanged.addListener(() => showTab());
-$('customCv').onclick = () => useCustomCv(chrome.storage.local, here);
+$('customCv').onclick = () => useCustomCv(store, here);
 const openPdf = (cv) => {
   const bytes = Uint8Array.from(atob(cv.base64), (c) => c.charCodeAt(0));
   chrome.tabs.create({ url: URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })) });
@@ -308,21 +303,28 @@ $('cv').onchange = async (e) => {
   try {
     if (file.size > 10 * 1024 * 1024) throw new Error('That CV is over 10 MB.');
     const url = await new Promise((ok, no) => Object.assign(new FileReader(), { onload() { ok(this.result); }, onerror() { no(this.error); } }).readAsDataURL(file));
-    await chrome.storage.local.set({ cv: { name: file.name, base64: url.split(',')[1] } });
+    await store.set({ cv: { name: file.name, base64: url.split(',')[1] } });
   } catch (err) { $('cvName').textContent = `Not saved: ${err.message}`; }
   e.target.value = '';
 };
-$('mainCv').onclick = () => useMainCv(chrome.storage.local, here);
+$('mainCv').onclick = () => useMainCv(store, here);
 $('token').onchange = async (e) => {
-  await saveToken(chrome.storage.local, e.target.value);
-  $('tokenStatus').textContent = 'Token saved.';
-  showDaily();
+  try {
+    await saveToken(store, e.target.value);
+    $('tokenStatus').textContent = 'Token saved.';
+    showDaily();
+  } catch (err) { $('tokenStatus').textContent = `Not saved: ${err.message}`; }
 };
 
 // ---- daily scan switch ----
 let dailyRetry;
 async function showDaily(on) {
   clearTimeout(dailyRetry);
+  if ((await consent.answer('jobs')) !== true) {
+    $('daily').checked = $('daily').disabled = false;
+    $('dailyNote').textContent = 'Asks you first';
+    return;
+  }
   $('daily').disabled = true;
   if (on !== undefined) $('dailyNote').textContent = 'Saving…';
   try {
@@ -336,7 +338,12 @@ async function showDaily(on) {
     if (!e.final) dailyRetry = setTimeout(showDaily, 10000);
   }
 }
-$('daily').onchange = (e) => showDaily(e.target.checked);
+$('daily').onchange = async (e) => {
+  const on = e.target.checked;
+  e.target.disabled = true; // until it is saved, or the user is asked
+  if ((await consent.answer('jobs')) !== true) e.target.checked = e.target.disabled = false;
+  withConsent('jobs', () => showDaily(on));
+};
 
 // ---- profile ----
 function addRow(list, values = {}) {
@@ -348,11 +355,12 @@ function addRow(list, values = {}) {
 }
 for (const list of ['jobs', 'education']) $(`${list}Add`).onclick = () => addRow(list).querySelector('input').focus();
 
-$('fill').onclick = async () => {
+async function fill() {
   $('fill').disabled = true;
   try { await fillPage(); } catch (e) { status(e.message); }
   $('fill').disabled = false;
-};
+}
+$('fill').onclick = fill;
 
 $('profile').onsubmit = async (e) => {
   e.preventDefault();
@@ -360,7 +368,13 @@ $('profile').onsubmit = async (e) => {
   const profile = Object.fromEntries([...form.elements].filter((i) => i.name).map((i) => [i.name, i.type === 'checkbox' ? i.checked : i.value.trim()]));
   for (const list of ['jobs', 'education'])
     profile[list] = [...$(list).children].map((row) => Object.fromEntries([...row.querySelectorAll('[data-key]')].map((i) => [i.dataset.key, i.type === 'checkbox' ? i.checked : i.value.trim()])));
-  await chrome.storage.local.set({ profile });
+  try {
+    await store.set({ profile });
+    $('profileNote').textContent = '';
+  } catch (err) {
+    $('profileNote').textContent = `Not saved: ${err.message}`;
+    return;
+  }
   showMe(profile);
   openPage();
   status('Profile saved.');
@@ -373,15 +387,37 @@ function showMe(p) {
   $('setupNote').hidden = !!p.email;
 }
 
+// What could not be read or encrypted when the panel opened.
+function showTrouble() {
+  const { damaged, plain } = problems;
+  const named = (list) => list.map((name) => NAMES[name]).join(', ');
+  const left = Object.entries(plain);
+  $('trouble').hidden = !damaged.length && !left.length;
+  $('dropDamaged').hidden = !damaged.length;
+  $('troubleText').textContent = [
+    damaged.length && `Damaged and cannot be read: ${named(damaged)}. Everything else still works.`,
+    left.length && `Not encrypted yet: ${named(left.map(([name]) => name))} (${left[0][1]}). It is tried again when you next open the panel.`,
+  ].filter(Boolean).join(' ');
+}
+$('dropDamaged').onclick = async () => {
+  await store.dropDamaged();
+  location.reload();
+};
+
 const { profile } = await load();
 for (const i of $('profile').elements) if (i.name in profile) i.type === 'checkbox' ? (i.checked = profile[i.name]) : (i.value = profile[i.name]);
 for (const list of ['jobs', 'education']) for (const row of profile[list] ?? []) addRow(list, row);
 showMe(profile);
-if (!profile.email) openPage('setup');
+if (!profile.email && !problems.damaged.includes('profile')) openPage('setup');
 showSaved();
-$('token').value = (await chrome.storage.local.get('n8nToken')).n8nToken ?? '';
-// The single job and CV kept before jobs were stored per link.
-chrome.storage.local.remove(['job', 'tailoredCv']);
+$('token').value = (await store.get('n8nToken')).n8nToken ?? '';
+showTrouble();
 await showTab();
 resume(n8n, showJob);
 showDaily();
+onConsent(async (name) => {
+  if (name !== 'jobs') return;
+  showDaily();
+  // Jobs left running when the feature was turned off are picked up again.
+  if (await consent.answer(name)) resume(n8n, showJob);
+});

@@ -3,11 +3,53 @@
 <meta charset="utf-8">
 <title>Job Autofill</title>
 <link rel="stylesheet" href="panel.css">
+<body class="gated">
 <div class="wall"></div>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="lenses"></defs></svg>
 
+<form id="welcome" class="page gate" hidden>
+  <h1 class="large">Before you start</h1>
+  <p id="welcomeNote" class="foot" role="status"></p>
+  <ul class="group">
+      <li class="row"><span class="t"><b>Kept on this computer, encrypted</b><small>Your profile, CV, saved answers, job links and results, and your n8n token.</small></span></li>
+      <li class="row"><span class="t"><b>Goes to a job site</b><small>Your details and CV, only when you press Fill. Some sites save them before you submit.</small></span></li>
+      <li class="row"><span class="t"><b>Goes to Claude</b><small>Nothing, unless you allow it. Drafted answers ask first, and so do job scores and CVs.</small></span></li>
+      <li class="row"><span class="t"><b>Read from Chrome</b><small>The address of the open tab, to show the right job. It is saved only for jobs you analyse or make a CV for.</small></span></li>
+      <li class="row"><span class="t"><b>Goes to the makers of this extension</b><small>Nothing. There are no accounts, ads or tracking.</small></span></li>
+  </ul>
+  <p role="alert" class="foot red"></p>
+  <button class="pill main wide">I agree</button>
+</form>
+
+<form id="choose" class="page gate" hidden>
+  <h1 class="large">Choose a passphrase</h1>
+  <p class="foot">It encrypts what is saved here. You type it once each time Chrome starts.</p>
+  <div class="group">
+    <label class="row stack">Passphrase<input name="first" type="password" autocomplete="new-password" required></label>
+    <label class="row stack">Type it again<input name="again" type="password" autocomplete="new-password" required></label>
+  </div>
+  <p class="foot">At least 12 characters. A few random words work well.</p>
+  <p class="foot warn">Nobody can recover it. If you forget it, everything saved here has to be deleted.</p>
+  <p id="upgradeNote" class="foot" hidden>What you saved before is encrypted now and stays as it is. Old unencrypted copies can stay in Chrome's own files for a while.</p>
+  <p role="alert" class="foot red"></p>
+  <button class="pill main wide">Encrypt and continue</button>
+</form>
+
+<form id="unlock" class="page gate" hidden>
+  <h1 class="large">Locked</h1>
+  <p class="foot">Type your passphrase. It is asked once each time Chrome starts, and after an update.</p>
+  <div class="group"><label class="row stack">Passphrase<input name="passphrase" type="password" autocomplete="current-password" required></label></div>
+  <p role="alert" class="foot red"></p>
+  <button class="pill main wide">Unlock</button>
+  <button type="button" id="forgot" class="pill wide">I forgot it</button>
+</form>
+
 <main id="root" class="page">
   <h1 class="large">Job Autofill</h1>
+  <div id="trouble" class="group" hidden>
+    <p id="troubleText" class="in warn" role="alert"></p>
+    <button type="button" id="dropDamaged" class="row red" hidden>Delete the damaged data</button>
+  </div>
   <div class="group">
     <button type="button" class="row me go" data-open="setup"><span id="initials" class="avatar" aria-hidden="true"></span><span class="t"><b id="hello">Add your profile</b><small>Profile, work history and education</small></span></button>
   </div>
@@ -49,6 +91,7 @@
     <button type="button" class="row go" data-open="answers"><span class="ic said" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v11h-8l-4 4v-4H4zM8 9h8M8 12h5"/></svg></span><span class="t">Saved answers</span><span id="savedCount" class="v"></span></button>
     <button type="button" class="row go" data-open="n8n"><span class="ic link" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span><span class="t">n8n connection</span></button>
     <label class="row check"><span class="ic scan" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 6h14v14H5zM5 10h14M9 3v4M15 3v4"/></svg></span><span class="t">Daily job scan<small id="dailyNote" role="status"></small></span><input id="daily" type="checkbox" aria-describedby="dailyNote" disabled></label>
+    <button type="button" class="row go" data-open="privacy"><span class="ic priv" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 11h12v9H6zM9 11V7.5a3 3 0 0 1 6 0V11"/></svg></span><span class="t">Privacy</span></button>
   </div>
 </main>
 
@@ -88,9 +131,7 @@
     <h2 class="label">Education, newest first</h2>
     <div id="education"></div>
     <div class="group"><button type="button" id="educationAdd" class="row blue">Add a school</button></div>
-    <h2 class="label">Open questions</h2>
-    <div class="group"><label class="row check"><span class="t">Draft open questions with Claude</span><input name="useAi" type="checkbox"></label></div>
-    <p class="foot">This sends your work history, education, skills, links, CV and the job advert to the Claude API. Your CV usually holds your contact details.</p>
+    <p id="profileNote" class="foot red" role="alert"></p>
     <button class="pill main wide">Save profile</button>
   </form>
 </section>
@@ -115,6 +156,73 @@
   <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>n8n connection</h1></div>
   <div class="group"><label class="row"><span class="t">n8n token</span><input id="token" type="password" autocomplete="off" placeholder="Paste it here"></label></div>
   <p id="tokenStatus" class="foot" role="status">Analyse job and Customise CV run through n8n on this computer. Drafted answers use the same token.</p>
+</section>
+
+<section id="privacy" class="page sub" aria-label="Privacy" inert>
+  <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>Privacy</h1></div>
+  <h2 class="label">May use Claude</h2>
+  <div class="group">
+    <label class="row check"><span class="t">Draft open questions<small>Sends your work history, CV and the advert</small></span><input id="allow-drafts" type="checkbox"></label>
+    <label class="row check"><span class="t">Analyse job and Customise CV<small>Sends the advert and your career-ops files. The daily scan needs it too</small></span><input id="allow-jobs" type="checkbox"></label>
+  </div>
+  <p id="privacyNote" class="foot" role="status"></p>
+  <h2 class="label">Saved on this computer</h2>
+  <div class="group">
+    <button type="button" id="lock" class="row blue">Lock now</button>
+    <button type="button" class="row go" data-open="changePage"><span class="t">Change passphrase</span></button>
+    <button type="button" class="row go red" data-open="erase"><span class="t">Delete everything</span></button>
+  </div>
+  <p class="foot">Encryption protects your data in Chrome's files. It does not protect against someone using this computer, or malware on it, while the panel is unlocked.</p>
+</section>
+
+<section id="changePage" class="page sub" aria-label="Change passphrase" inert>
+  <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back" data-back="privacy"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>Change passphrase</h1></div>
+  <form id="change">
+    <div class="group">
+      <label class="row stack">Current passphrase<input name="old" type="password" autocomplete="current-password" required></label>
+      <label class="row stack">New passphrase<input name="first" type="password" autocomplete="new-password" required></label>
+      <label class="row stack">New passphrase again<input name="again" type="password" autocomplete="new-password" required></label>
+    </div>
+    <p class="foot warn">Nobody can recover it if you forget it.</p>
+    <p role="alert" class="foot red"></p>
+    <button class="pill main wide">Change passphrase</button>
+  </form>
+</section>
+
+<section id="erase" class="page sub" aria-label="Delete everything" inert>
+  <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back" data-back="privacy"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>Delete everything</h1></div>
+  <ul class="group">
+      <li class="row"><span class="t"><b>Deleted for good</b><small>Your profile, CV, saved answers, job results, token, passphrase and choices here, and the site permissions you gave.</small></span></li>
+      <li class="row"><span class="t"><b>Not deleted</b><small>Your career-ops files, what n8n and <code>.job-pipeline</code> in your home folder hold, and anything already sent to job sites or Claude.</small></span></li>
+  </ul>
+  <p id="eraseNote" class="foot" role="alert"></p>
+  <button type="button" id="eraseNow" class="pill red wide">Delete everything</button>
+</section>
+
+<section id="ask-drafts" class="page sub" aria-label="Draft with Claude" inert>
+  <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>Draft with Claude</h1></div>
+  <ul class="group">
+      <li class="row"><span class="t"><b>What is sent</b><small>The open questions on the form, the job advert, your work history, education, skills, links and CV. Your CV usually holds your contact details.</small></span></li>
+      <li class="row"><span class="t"><b>Who gets it</b><small>A small server on this computer, which passes it to Anthropic, the company behind Claude, under your own API account. You pay for that use.</small></span></li>
+      <li class="row"><span class="t"><b>What is not sent</b><small>Questions on visas, pay, health, diversity and the like. Those stay yours to answer.</small></span></li>
+  </ul>
+  <p class="foot">Turn it off any time under Privacy.</p>
+  <p role="alert" class="foot red"></p>
+  <button type="button" class="pill main wide">Allow</button>
+  <button type="button" class="pill wide no">Not now</button>
+</section>
+
+<section id="ask-jobs" class="page sub" aria-label="Score jobs and make CVs" inert>
+  <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>Score jobs and make CVs</h1></div>
+  <ul class="group">
+      <li class="row"><span class="t"><b>What is sent</b><small>The link and advert of the job, and your career-ops files, such as your CV and career profile.</small></span></li>
+      <li class="row"><span class="t"><b>Who gets it</b><small>n8n on this computer, which passes it to Anthropic, the company behind Claude, under your own Claude Code account. For a score, Claude also searches the web.</small></span></li>
+      <li class="row"><span class="t"><b>Daily job scan</b><small>The same for new jobs once a day, with an email of the results. Only while its switch is on.</small></span></li>
+  </ul>
+  <p class="foot">Turn it off any time under Privacy.</p>
+  <p role="alert" class="foot red"></p>
+  <button type="button" class="pill main wide">Allow</button>
+  <button type="button" class="pill wide no">Not now</button>
 </section>
 
 <template id="jobsRow">
@@ -144,4 +252,5 @@
 </template>
 <script type="module" src="panel.js"></script>
 <script type="module" src="glass.js"></script>
+</body>
 </html>

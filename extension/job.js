@@ -33,11 +33,14 @@ export function activeCv({ jobs = {}, cv }, url) {
 // The newest tailored CV, for a page that is not its posting (another site's application form).
 export const newestCv = (jobs = {}) => Object.values(jobs).filter((j) => j.cv).sort((a, b) => b.cv.at - a.cv.at)[0] ?? null;
 
+// Two jobs can finish at once, so the change is made on what is stored at that moment.
 async function updateJob(storage, url, change) {
-  const { jobs = {} } = await storage.get('jobs');
-  const next = typeof change === 'function' ? change(jobs[url]) : { ...jobs[url], ...change };
-  await storage.set({ jobs: { ...jobs, [url]: next } });
-  return next;
+  const jobs = await storage.update('jobs', (now = {}) => {
+    const next = typeof change === 'function' ? change(now[url]) : { ...now[url], ...change };
+    // The advert is not needed once it is sent, so it is not kept.
+    return { ...now, [url]: { ...next, jobText: undefined } };
+  });
+  return jobs[url];
 }
 export async function useCustomCv(storage, url) {
   const { jobs } = await storage.get('jobs');
@@ -91,7 +94,7 @@ export function view(status, job = {}) {
 }
 
 // `final` marks a failure that polling again cannot fix.
-const final = (message) => Object.assign(new Error(message), { final: true });
+export const final = (message) => Object.assign(new Error(message), { final: true });
 
 async function request({ fetch, storage }, path, body) {
   const { n8nToken } = await storage.get('n8nToken');
@@ -103,7 +106,8 @@ async function request({ fetch, storage }, path, body) {
       headers: { 'X-Pipeline-Token': n8nToken, ...(body && { 'Content-Type': 'application/json' }) },
       ...(body && { body: JSON.stringify(body) }),
     });
-  } catch {
+  } catch (e) {
+    if (e.final) throw e;
     throw new Error('Start n8n: it is not answering on this computer.');
   }
   if (res.status === 401 || res.status === 403) throw final('Wrong n8n token. Paste it again under "n8n connection".');

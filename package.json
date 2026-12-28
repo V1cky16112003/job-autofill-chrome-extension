@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "server": "node server/server.js",
-    "test": "node --test test/match.test.js test/engine.test.js test/workday.test.js test/pipeline.test.js test/job-panel.test.js test/n8n.test.js test/panel-ui.test.js"
+    "test": "node --test test/match.test.js test/store.test.js test/privacy.test.js test/engine.test.js test/workday.test.js test/pipeline.test.js test/job-panel.test.js test/n8n.test.js test/panel-ui.test.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0"
