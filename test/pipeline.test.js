@@ -133,6 +133,27 @@ test('analyse runs career-ops oferta on the link and reuses the result', async (
   assert.deepEqual(calls.sh, []); // career-ops numbers and merges its own reports
 });
 
+test('a clicked Analyse gives career-ops the text of the signed-in tab, and the CV reuses it', async (t) => {
+  const { config, deps, calls } = setup(t);
+  const jd = join(config.dataDir, 'jds', `${roleKey(url, urlKey)}.md`);
+  request(config, 'tab1');
+  await runJob(config, deps, 'tab1');
+  assert.equal(statusFile(config, 'tab1').state, 'done');
+  assert.ok(calls.prompt.startsWith(`/career-ops oferta ${url}\n\n`));
+  assert.ok(calls.prompt.includes(jd));
+  assert.equal(readFileSync(jd, 'utf8'), jobText.trim());
+
+  await assert.rejects(makeCv(config, deps, url), /made no PDF/); // the fake makes none; only the prompt matters
+  assert.ok(calls.prompt.startsWith(`/career-ops pdf ${url}\n\n`));
+  assert.ok(calls.prompt.includes(jd));
+});
+
+test('text too short to be an advert is not passed on', async (t) => {
+  const { config, deps, calls } = setup(t);
+  await analyse(config, deps, { url, jobText: 'Sign in' });
+  assert.equal(calls.prompt, `/career-ops oferta ${url}`);
+});
+
 test('a report career-ops already has for the link is reused without Claude', async (t) => {
   const { config, deps, calls, put } = setup(t);
   put('003-acme-2026-01-01.md', report(`${url}/?utm_source=x`));
