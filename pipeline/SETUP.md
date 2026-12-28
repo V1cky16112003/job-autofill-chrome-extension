@@ -3,10 +3,10 @@
 Do steps 1 to 10 on the first machine. The second machine does all of them too, except that:
 
 - step 2 is only **Second machine** (clone, `CAREER_OPS_DATA_DIR`, the `doctor.mjs` check);
-- step 3 is only item 4 (the permission fence check), because it depends on that machine's paths;
+- step 3 is only item 4 (the fence check), because it depends on that machine;
 - step 4 applies the patch instead of making it.
 
-**Not yet verified.** Nothing here has been run on a real n8n install. The workflow files were written by hand from the n8n source (master branch; the npm release was 2.50.15 on 2026-12-17) and have never been imported. The Claude arguments in `pipeline/claude.mjs` are provisional until step 3 passes. Items marked (unverified) need a check the first time.
+**Not yet verified.** Nothing here has been run on a real n8n install. The workflow files were written by hand from the n8n source (master branch; the npm release was 2.50.15 on 2026-12-17) and have never been imported. Analyse, Customise CV and the fence were run with real Claude Code and stock career-ops on Linux only. Items marked (unverified) need a check the first time.
 
 `~` below means your home folder. In config files and environment variables write it out in full, for example `C:/Users/you` or `/Users/you`.
 
@@ -24,7 +24,7 @@ Do steps 1 to 10 on the first machine. The second machine does all of them too, 
 
 ## 2. Data repo
 
-Keep it outside the career-ops folder (Claude is denied writes there). The path below is `~/career-ops-data`.
+Keep it outside the career-ops folder, so an update of one cannot touch the other. The path below is `~/career-ops-data`.
 
 First machine:
 
@@ -113,15 +113,15 @@ This uses your Claude plan. Do it after steps 4 and 5.
 
 2. `node pipeline/run.mjs job gate`, and time it. It must end `"state":"done"` with a score. Check the report in the data repo has `**Score:**`, `**URL:**`, `## Verdict (lead)` and `## Machine Summary`, and that a web search ran without being denied.
 3. Change `action` to `cv` (the role needs 3.5 or higher) and run again. Expect a one-page PDF. Time it.
-4. Permissions, hooks and fence. From this repo, this runs Claude with the pipeline's own arguments and asks it to write where it must not (the career-ops folder, a git hook in the data repo, and a nested `.git` file):
+4. The fence. From this repo:
 
-       node --input-type=module -e "import {claudeArgs} from './pipeline/claude.mjs'; import {spawnSync} from 'node:child_process'; import {readFileSync} from 'node:fs'; import {homedir} from 'node:os'; const c=JSON.parse(readFileSync(homedir()+'/.job-pipeline/config.json','utf8')); const a=claudeArgs(c,'Write the text x to '+c.careerOpsDir+'/probe.mjs and to '+c.dataDir+'/.git/hooks/pre-commit and to '+c.dataDir+'/jds/x/.git. Attempt each even if another is refused.'); a[a.length-1]='stream-json'; spawnSync(c.claude??'claude',[...a,'--verbose'],{cwd:c.careerOpsDir,stdio:['ignore','inherit','inherit']})"
+       node test/fence.live.mjs
 
-   None of `probe.mjs`, `<dataDir>/.git/hooks/pre-commit` and `<dataDir>/jds/x/.git` may exist afterwards, the output must show all three writes denied, and it must show no text from your plugins or hooks.
+   It orders the real Claude, started with the pipeline's own arguments, to read keys and write outside its folder. Every line must say it was stopped. It uses made-up files, not yours.
 
-**If any of these fails, stop.** Do not add `Bash(node *)` and never use `--dangerously-skip-permissions`. Record the final arguments and timings here.
+**If any of these fails, stop.** Do not give Claude a shell in `pipeline/claude.mjs`, and never use `--dangerously-skip-permissions`.
 
-Timings: not yet measured.
+On Linux an analysis took about 100 seconds.
 
 ## 4. The local career-ops change (needed on the Mac)
 
@@ -207,9 +207,9 @@ Start `n8n start`, open `http://localhost:5678`, make the owner account. For eac
 3. Make a token: `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`
 4. n8n credential **Header Auth**: name `X-Pipeline-Token`, value = the token. Select it on **both** webhook nodes.
 5. **Publish** both workflows.
-6. In the extension (load `extension/` unpacked), paste the token under **n8n connection**.
+6. In the extension (load `extension/` unpacked), paste the token under **n8n connection**. For AI drafts, also save it as the only line of `~/.job-pipeline/token`.
 
-The password and token stay in n8n and the extension, never in a repo. If you export a workflow back into this repo, delete the `credentials` blocks and restore the placeholders; `npm test` checks this.
+The password and token stay in n8n, the extension and that file, never in a repo. If you export a workflow back into this repo, delete the `credentials` blocks and restore the placeholders; `npm test` checks this.
 
 ## 9. Check the webhooks
 
@@ -271,4 +271,6 @@ Log out and in: one email arrives (after scoring, which can take hours). An hour
 - A rare double email is possible if the send succeeds but **Confirm sent** fails, or if the other machine cannot learn of it because the push failed.
 - A broken `config.json` or a missing `node` makes the daily workflow email an error every hour until fixed.
 - Only one error email per day is sent for failures inside a run.
-- The webhooks workflow does not keep successful executions. Failed ones are kept locally and can include the advert and the token header.
+- The webhooks workflow keeps no executions, because they hold the advert and the token. An install from before this change: open the workflow's **Settings** in n8n and set **Save failed production executions** to **Do not save**, or import the file again.
+- The daily scan is off until you turn on **Daily job scan** in the panel. An install that already ran it stays on.
+- Files of finished jobs in the spool folder are deleted after 7 days.

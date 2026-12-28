@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { browserOptions } from './browser.mjs';
 import { activeCv, analyseJob, customiseJob, cvNote, dailyScan, linkedInAdvert, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv, view } from '../extension/job.js';
 
 const MAIN = { name: 'main.pdf', base64: 'bWFpbg==' };
@@ -140,7 +141,7 @@ test('a result is labelled with its own company after the tab changes', async ()
 });
 
 test('a two-page CV shows the warning', () => {
-  assert.equal(view(done({ cv: { ...tailored, pages: 2 } })).warning, '2 pages, your rule is one');
+  assert.equal(view(done({ cv: { ...tailored, pages: 2 } })).warning, 'This CV is 2 pages long.');
   assert.equal(view(done({ cv: tailored })).warning, '');
 });
 
@@ -186,7 +187,7 @@ test('the token is not inside the stored profile', async () => {
 });
 
 test('Fill uploads the tailored CV when there is one', async (t) => {
-  const browser = await chromium.launch({ channel: 'chromium' });
+  const browser = await chromium.launch(browserOptions);
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.setContent('<form><label for="f">Upload CV</label><input id="f" type="file"></form>');

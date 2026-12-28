@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { browserOptions } from './browser.mjs';
 
 const field = (name, id, label, control) => `<div data-automation-id="formField-${name}" data-fkit-id="${id}"><label for="${id}">${label}</label>${control}</div>`;
 const HTML = `<body><div data-automation-id="applyFlowPage"><div data-automation-id="applyFlowMyExpPage">
@@ -42,7 +43,7 @@ const HTML = `<body><div data-automation-id="applyFlowPage"><div data-automation
 const SIGN_IN = '<div data-automation-id="applyFlowPage"><div data-automation-id="signInContent"><div data-automation-id="formField-email"><label>Email</label><input></div></div></div>';
 
 test('Workday controls: fills them, adds entries, skips the trap, never saves', async (t) => {
-  const browser = await chromium.launch({ channel: 'chromium' });
+  const browser = await chromium.launch(browserOptions);
   t.after(() => browser.close());
   const page = await browser.newPage();
   const open = async (body) => {

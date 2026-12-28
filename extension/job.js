@@ -86,7 +86,7 @@ export function view(status, job = {}) {
     // A CV needs no analysis: career-ops reads the link, or the description the user pastes.
     showCustomise: true,
     busy: status.state === 'queued' || status.state === 'running',
-    warning: status.cv?.pages > 1 ? `${status.cv.pages} pages, your rule is one` : '',
+    warning: status.cv?.pages > 1 ? `This CV is ${status.cv.pages} pages long.` : '',
   };
 }
 

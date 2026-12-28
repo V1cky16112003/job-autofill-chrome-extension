@@ -24,6 +24,10 @@ const SENSITIVE =
 // Legal agreements are never ticked for you, not even from a saved answer.
 const CONSENT = /\b(i (agree|consent|accept|acknowledge|certify|confirm)|consent|privacy|policy|gdpr|terms|agreement|certify|acknowledge)\b/;
 
+// All a draft gets from the profile. Name, email, phone and address stay on this computer, except where the CV has them.
+export const draftFacts = ({ jobs = [], education = [], skills = '', linkedin = '', github = '', website = '' }) =>
+  ({ jobs, education, skills, linkedin, github, website });
+
 export const isSensitive = (f) => SENSITIVE.test(norm(`${f.label} ${f.help ?? ''}`));
 // A lone tick box is a statement to agree to, however it is worded.
 export const isConsent = (f) =>

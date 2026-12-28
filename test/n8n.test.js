@@ -51,7 +51,9 @@ test('no credentials, tokens or addresses are committed, and runs with the CV ar
   for (const raw of Object.values(text)) {
     assert.doesNotMatch(raw, /"credentials"|password|secret|[A-Za-z0-9_-]{32,}|@[a-z0-9-]+\.[a-z]/i);
   }
-  assert.equal(webhooks.settings.saveDataSuccessExecution, 'none');
+  assert.equal(daily.settings.saveDataSuccessExecution, 'none');
+  // These runs also hold the access token, so not even a failed one is kept. A failed daily run is: only it shows a broken email login.
+  assert.deepEqual([webhooks.settings.saveDataSuccessExecution, webhooks.settings.saveDataErrorExecution], ['none', 'none']);
 });
 
 test('SETUP.md uses the same spool folder for the workflow, config and n8n file access', () => {

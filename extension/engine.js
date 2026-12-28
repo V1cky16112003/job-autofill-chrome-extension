@@ -5,6 +5,62 @@ globalThis.jobFill ??= (() => {
   const norm = (s) =>
     String(s ?? '').normalize('NFKC').replace(/[✱*]/g, '').replace(/[^\p{L}\p{N}+#]+/gu, ' ').trim().toLowerCase();
   const shown = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  // A leftover of an animation, which hides nothing. Any other clip shape or mask may, so its boxes are left to the user.
+  const NO_CLIP = /^(none|inset\((0(px|%)?\s*)+(round .*)?\))$/;
+  // Whether a person can see this box. A page can hide boxes (see-through, off the page, cut off, tiny) to collect what Fill types.
+  function seen(el, minWidth = 8) {
+    if (!shown(el) || !el.checkVisibility() || innerWidth < 20 || innerHeight < 20) return false;
+    let { left, top, right, bottom } = el.getBoundingClientRect();
+    const html = document.documentElement;
+    // The body's own scroll setting moves to the window, unless <html> has one too.
+    const root = getComputedStyle(html).overflowX === 'visible' ? document.body : html;
+    let opacity = 1;
+    let oneSided = false; // drawn from the front only
+    let turned = false;
+    let fixed = false;
+    let lifted = false; // absolutely placed, so a parent without a position of its own does not cut it off
+    for (let p = el; p; p = p.parentElement ?? p.getRootNode().host) {
+      const css = getComputedStyle(p);
+      const clip = css.clip?.match(/[\d.]+(?=px)/g)?.map(Number);
+      opacity *= css.opacity;
+      for (const [, value] of css.filter.matchAll(/opacity\(([\d.]+)\)/g)) opacity *= value;
+      if (opacity < 0.1 || !NO_CLIP.test(css.clipPath) || (css.maskImage ?? css.webkitMaskImage ?? 'none') !== 'none') return false;
+      if (clip?.length === 4 && (clip[1] - clip[3] < 4 || clip[2] - clip[0] < 4)) return false;
+      oneSided ||= css.backfaceVisibility === 'hidden';
+      if (css.transform !== 'none' && new DOMMatrixReadOnly(css.transform).m33 < 0) turned = !turned;
+      if (oneSided && (turned || css.rotate !== 'none')) return false;
+      if (p !== el && !fixed && p !== root && p !== html && !(lifted && css.position === 'static')) {
+        const box = p.getBoundingClientRect();
+        // What a person can scroll to counts as seen, and then takes at most the size of the scrolling area.
+        if (/auto|scroll/.test(css.overflowX)) {
+          if (right - box.left + p.scrollLeft <= 0 && css.direction !== 'rtl') return false;
+          [left, right] = [box.left, box.left + Math.min(right - left, box.width)];
+        } else if (css.overflowX !== 'visible') [left, right] = [Math.max(left, box.left), Math.min(right, box.right)];
+        if (/auto|scroll/.test(css.overflowY)) {
+          if (bottom - box.top + p.scrollTop <= 0) return false;
+          [top, bottom] = [box.top, box.top + Math.min(bottom - top, box.height)];
+        } else if (css.overflowY !== 'visible') [top, bottom] = [Math.max(top, box.top), Math.min(bottom, box.bottom)];
+      }
+      if (css.position === 'fixed') fixed = true;
+      if (css.position !== 'static') lifted = css.position === 'absolute';
+    }
+    if (right - left < minWidth || bottom - top < 8) return false;
+    if (fixed) return right > 0 && bottom > 0 && left < innerWidth && top < innerHeight;
+    const { overflowX, overflowY } = getComputedStyle(root);
+    if ((/hidden|clip/.test(overflowX) && left >= innerWidth) || (/hidden|clip/.test(overflowY) && top >= innerHeight)) return false;
+    const page = document.scrollingElement ?? html;
+    const start = getComputedStyle(page).direction === 'rtl' ? page.clientWidth - page.scrollWidth : 0;
+    return right + scrollX > start && left + scrollX < start + page.scrollWidth && bottom + scrollY > 0 && top + scrollY < page.scrollHeight;
+  }
+  // The whole form can sit in a hidden frame. Only a frame from the same site can be checked.
+  function frameSeen() {
+    let frame;
+    try { frame = window.frameElement; } catch { /* another site's page */ }
+    if (!frame) return true;
+    const { width, height } = frame.getBoundingClientRect();
+    return width >= 20 && height >= 20 && frame.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  }
+
   async function until(fn, ms = 3000) {
     for (const end = Date.now() + ms; ; await wait(50)) {
       const v = fn();
@@ -62,6 +118,8 @@ globalThis.jobFill ??= (() => {
 
   const auto = (id, root = document) => [...root.querySelectorAll(`[data-automation-id="${id}"]`)];
   const isDate = (el) => /^dateSection(Month|Day|Year)-input$/.test(el.dataset.automationId);
+  // These draw their own box around an input that may be only as wide as its text.
+  const faceOf = (el) => (isCombo(el) && el.closest('.select__control')) || inSearch(el);
   const inSearch = (el) => el.closest('[data-automation-id=multiSelectContainer]');
   const chosenItems = (box) => auto('selectedItem', box);
 
@@ -141,7 +199,7 @@ globalThis.jobFill ??= (() => {
 
   async function scan() {
     fields = [];
-    if (signIn()) return [];
+    if (signIn() || !frameSeen()) return [];
     const root = (site.root && document.querySelector(site.root)) || document.body;
     const groups = new Map();
     for (const el of root.querySelectorAll(`input, textarea, select, [class*=input-yesno]${site.workday ? ', button[aria-haspopup=listbox]' : ''}`)) {
@@ -155,9 +213,11 @@ globalThis.jobFill ??= (() => {
       // Every real upload belongs to a question; loose ones are the site's own "autofill from CV" box.
       if (t === 'file' && site.question && !el.closest(site.question)) continue;
       // Upload inputs are normally invisible, but the form around them must not be.
-      if (t === 'file' && !shown(el) && !shown(el.closest(site.question ?? 'form') ?? el.parentElement)) continue;
+      if (t === 'file' && !seen(el) && !seen(el.closest(site.question ?? 'form') ?? el.parentElement)) continue;
       const choice = t === 'radio' || t === 'checkbox';
-      if (t !== 'file' && !shown(el) && !(choice && shown(el.parentElement))) continue;
+      // Styled tick boxes hide the real one behind their label.
+      if (choice && ![el, el.parentElement, ...el.labels].some((e) => seen(e))) continue;
+      if (t !== 'file' && !choice && !seen(faceOf(el) || el)) continue;
       const wrapper = el.closest(site.question ?? 'fieldset, [role=group]');
       const k = choice ? (t === 'checkbox' && wrapper) || (el.name && `${t}:${el.name}`) || el : isDate(el) ? wrapper : el;
       groups.has(k) ? groups.get(k).push(el) : groups.set(k, [el]);
@@ -214,7 +274,8 @@ globalThis.jobFill ??= (() => {
 
   async function fillCombo(el, value) {
     let option = pick(await openMenu(el), value);
-    if (!option && el.tagName !== 'BUTTON') {
+    // Only into a box a person can see: the option list is the page's own, but what is typed is the user's.
+    if (!option && el.tagName !== 'BUTTON' && seen(el, faceOf(el) ? 1 : 8)) {
       // Try the city, then the country alone: some "Location" boxes only list countries.
       for (const v of new Set([value, value.split(',').at(-1).trim()])) {
         setValue(el, v.split(',')[0]);
@@ -304,6 +365,8 @@ globalThis.jobFill ??= (() => {
   async function fillOne(f, values, cv) {
     const el = f.els[0];
     if (!f.els.every((e) => e.isConnected)) return null; // the page replaced it: read the form again
+    // The page may have hidden it since it was read.
+    if (f.type !== 'file' && !f.choices && !seen(faceOf(el) || el)) return false;
     if (f.type === 'file') {
       const bytes = Uint8Array.from(atob(cv.base64), (c) => c.charCodeAt(0));
       const dt = new DataTransfer();
