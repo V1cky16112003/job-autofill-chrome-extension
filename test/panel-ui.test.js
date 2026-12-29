@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { agree, fakePermissions, firstRun, launch, save } from './browser.mjs';
+import { agree, fakePermissions, firstRun, hello, launch, save } from './browser.mjs';
 
 // PANEL_SHOTS=<folder> also saves a screenshot of each screen.
 const shots = process.env.PANEL_SHOTS;
@@ -90,6 +90,8 @@ test('the side panel: profile page, job card, fill, answers and CV', async (t) =
   let dailyOn = true;
   let seen = null;
   await ctx.route('http://127.0.0.1:8787/**', (route) => {
+    const proof = hello(route.request().url());
+    if (proof) return route.fulfill({ json: proof });
     const body = route.request().postDataJSON();
     if (body) dailyOn = body.action === 'daily-on';
     return route.fulfill({ json: body ? { id: '1' } : { state: 'done', daily: dailyOn, seen } });
@@ -145,13 +147,14 @@ test('Fill never submits, never sends a personal question to the AI, and never f
     <label><input type="checkbox" id="agree"> I agree to the terms</label>
     <button onclick="window.pressed = true">Submit application</button></form>`;
   const requests = [];
+  let serverToken = 't0k';
   await ctx.route(/^https?:/, (route) => {
     const r = route.request();
     if (r.url() === 'http://127.0.0.1:8787/answers') {
       requests.push({ token: r.headers()['x-pipeline-token'], body: r.postDataJSON() });
       return route.fulfill({ json: { answers: [{ id: '0', values: ['Bar'] }] } });
     }
-    if (r.url().startsWith('http://127.0.0.1:8787')) return route.fulfill({ json: { state: 'done', daily: false } });
+    if (r.url().startsWith('http://127.0.0.1:8787')) return route.fulfill({ json: hello(r.url(), serverToken) ?? { state: 'done', daily: false } });
     if (r.method() !== 'GET') requests.push({ unexpected: r.url() });
     return route.fulfill({ contentType: 'text/html', body: page });
   });
@@ -185,6 +188,14 @@ test('Fill never submits, never sends a personal question to the AI, and never f
   assert.deepEqual(requests[0].body.questions.map((q) => q.question), ['What is your favourite chart?']);
   assert.deepEqual(Object.keys(requests[0].body.profile).sort(), ['education', 'github', 'jobs', 'linkedin', 'skills', 'website']);
   assert.doesNotMatch(JSON.stringify(requests[0].body), /Secret Road|N1 1AA|7700|alex@|Morgan/);
+
+  // Another program on the server's port does not know the token, and gets no question and no CV.
+  serverToken = 'guess';
+  await job.fill('#c', '');
+  await fill();
+  assert.match(await panel.textContent('#status'), /Wrong token/);
+  assert.equal(requests.length, 1);
+  serverToken = 't0k';
 
   // With drafts off, nothing leaves the job page at all.
   await panel.evaluate(async () => (await import('./gate.js')).consent.record('drafts', false));

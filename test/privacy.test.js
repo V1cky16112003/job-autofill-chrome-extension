@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { agree, fakePermissions, firstRun, launch, PASSPHRASE, read, relaunch, save } from './browser.mjs';
+import { agree, fakePermissions, firstRun, hello, launch, PASSPHRASE, read, relaunch, save } from './browser.mjs';
 
 const shots = process.env.PANEL_SHOTS;
 const url = 'https://jobs.lever.co/northwind-secret/1';
@@ -34,7 +34,7 @@ async function openPanel(session, { answer = true, reply } = {}) {
   await session.ctx.route(/^http:\/\/127\.0\.0\.1/, (route) => {
     const r = route.request();
     sent.push({ url: r.url(), body: r.postDataJSON() });
-    return route.fulfill({ json: reply?.(r) ?? { state: 'done', daily: false } });
+    return route.fulfill({ json: hello(r.url(), DATA.n8nToken) ?? reply?.(r) ?? { state: 'done', daily: false } });
   });
   await session.ctx.route(/^https:/, (route) => route.fulfill({ contentType: 'text/html', body: `<title>Analyst</title><form>
     <label for="b">Email</label><input id="b" type="email"><label for="c">What is your favourite chart?</label><input id="c"></form><p>${'An advert about charts. '.repeat(20)}</p>` }));

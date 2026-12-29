@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { NOT_RUNNING, send } from '../extension/job.js';
 import { HOME, loadConfig } from '../pipeline/config.mjs';
 import { dailyOn, getStatus } from '../pipeline/job.mjs';
 import * as checks from './checks.mjs';
@@ -12,13 +13,17 @@ const HOUR = 60 * 60_000;
 const ok = (text) => ({ ok: true, text });
 const wrong = (text, fix) => ({ ok: false, text, fix });
 
-async function server(token) {
+async function server(path) {
+  let token;
+  try { token = readFileSync(path, 'utf8').trim(); } catch {
+    return wrong('The token cannot be read', 'Delete ~/.job-pipeline/token and run "npm start". It makes a new one to paste in the panel.');
+  }
   try {
-    const res = await fetch('http://127.0.0.1:8787/job-status?id=0', { headers: { 'X-Pipeline-Token': token }, signal: AbortSignal.timeout(5000) });
-    if (res.status === 401) return wrong('The server on this computer has another token', 'Close every "npm start" window and start it once.');
-    return res.status === 404 || !res.headers.get('content-type')?.includes('json') ? wrong('Another program, or an older copy of this app, answers on port 8787', 'Close it, then run "npm start".') : ok('The server is running');
-  } catch {
-    return wrong('The server is not running', 'Run "npm start" while you use the panel.');
+    await send((url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(5000) }), token, 'job-status?id=0');
+    return ok('The server is running');
+  } catch (err) {
+    return err.message === NOT_RUNNING ? wrong('The server is not running', 'Run "npm start" while you use the panel.')
+      : wrong('Another program, or an older copy of this app, answers on port 8787', 'Close it, then run "npm start" once.');
   }
 }
 
@@ -64,14 +69,14 @@ export async function doctor(run = checks.run) {
     found.push(...dailyScan(config));
   }
   const path = join(HOME, 'token');
-  const token = checks.token(path);
-  found.push(token);
-  if (existsSync(path)) found.push(await server(readFileSync(path, 'utf8').trim()));
+  found.push(checks.token(path));
+  if (existsSync(path)) found.push(await server(path));
   return found;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const found = await doctor();
+  // An error of Node names folders, and with them the user.
+  const found = await doctor().catch(() => [wrong('The check itself failed', 'Please report this, and say what you did before.')]);
   console.log(`Job Autofill on ${process.platform} ${process.arch}. This text holds no personal details.\n`);
   for (const check of found) console.log(check.ok ? ` ok  ${check.text}` : ` ->  ${check.text}\n     ${check.fix}`);
   process.exitCode = found.every((check) => check.ok) ? 0 : 1;

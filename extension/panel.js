@@ -1,7 +1,7 @@
 import { norm, resolve, checkAnswer, draftFacts, isConsent, matchEntries, wrongCountry } from './match.js';
 import { LOCAL } from './consent.js';
 import { activeTab, consent, onConsent, store, unlocked, withConsent } from './gate.js';
-import { activeCv, analyseJob, CUT_OFF, customiseJob, cvNote, dailyScan, jobFor, newestCv, NOT_RUNNING, resume, saveToken, SERVER, shownFor, stopJobs, submit, useCustomCv, useMainCv } from './job.js';
+import { activeCv, analyseJob, CUT_OFF, customiseJob, cvNote, dailyScan, jobFor, newestCv, resume, saveToken, send, shownFor, stopJobs, submit, useCustomCv, useMainCv } from './job.js';
 import { NAMES } from './store.js';
 import { $, make, openPage } from './ui.js';
 
@@ -38,15 +38,7 @@ async function askAi(fields, profile, cv) {
     // Huge lists (every university) cost too much to send; the page still checks the match.
     ...(f.options.length && f.options.length <= 300 && { options: f.options }),
   }));
-  let res;
-  try {
-    res = await fetch(`${SERVER}/answers`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Pipeline-Token': n8nToken },
-      body: JSON.stringify({ questions, jobText, profile: draftFacts(profile), cv: cv?.base64 }),
-    });
-  } catch {
-    throw new Error(NOT_RUNNING);
-  }
+  const res = await send((...a) => fetch(...a), n8nToken, 'answers', { questions, jobText, profile: draftFacts(profile), cv: cv?.base64 });
   const body = await res.json();
   if (!res.ok) throw new Error(body.error);
   return new Map(body.answers.map((a) => [fields[Number(a.id)], a.values]));

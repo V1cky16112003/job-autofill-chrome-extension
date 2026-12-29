@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -8,6 +9,12 @@ export const browserOptions = process.env.CHROMIUM_PATH ? { executablePath: proc
 export const extension = path.resolve(import.meta.dirname, '../extension');
 export const PASSPHRASE = 'four random words here';
 export const tempDir = (name) => mkdtempSync(path.join(tmpdir(), `jobfill-${name}-`));
+
+/** Stands in for the server's proof that it knows the token. Nothing for any other address. */
+export function hello(url, token = 't0k') {
+  const { pathname, searchParams } = new URL(url);
+  return pathname === '/hello' ? { proof: createHmac('sha256', token).update(searchParams.get('nonce')).digest('hex') } : undefined;
+}
 
 /** A Chrome profile with the extension loaded, and the address of its panel. */
 export async function launch({ dir = tempDir('profile'), ext = extension, ...options } = {}) {

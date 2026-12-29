@@ -30,7 +30,7 @@ You can run setup again at any time. It keeps your settings and adds what is mis
 
     npm run setup -- --daily
 
-Once a day it looks for new jobs, scores up to 10 and emails you the good ones, from and to your own address. It needs Node 24, about 3 GB of disk and `npm start` running. It starts switched off: turn on **Daily job scan** in the panel. Each scored job uses your Claude plan.
+Once a day it looks for new jobs, scores up to 10 and emails you the good ones, from and to your own address. It needs Node 24, about 3 GB of disk and `npm start` running. On a Mac with an Intel chip, or Windows on ARM, one part of n8n has to be built on your computer: install the [build tools](https://github.com/nodejs/node-gyp#installation) first. It starts switched off: turn on **Daily job scan** in the panel. Each scored job uses your Claude plan.
 
 - **Email login.** For Gmail, turn on 2-Step Verification and make an [app password](https://myaccount.google.com/apppasswords). Other providers must accept port 465. Setup tries the login before it saves anything.
 - **Where the password is.** Encrypted in `~/.job-pipeline/n8n`, with its key next to it. That guards against a stray copy of one file, not against someone who can read your files.

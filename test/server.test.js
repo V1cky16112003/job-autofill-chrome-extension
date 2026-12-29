@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { send as fromPanel } from '../extension/job.js';
 import { createServer } from '../server/server.js';
 
 const extension = { origin: 'chrome-extension://abc', 'x-pipeline-token': 't0k' };
@@ -42,6 +43,18 @@ test('job requests need the token and never come from a website', async (t) => {
   assert.deepEqual(started, []);
   // Chrome sends no origin when the panel reads.
   assert.deepEqual(await (await send('/job-status?id=a1', { headers: noOrigin })).json(), { id: 'a1', state: 'done' });
+});
+
+test('the server proves to the panel that it knows the token, without giving it away', async (t) => {
+  const { send, started } = await server(t);
+  const panel = (token) => fromPanel((address, init) => send(address.replace('http://127.0.0.1:8787', ''), { headers: { origin: extension.origin, ...init?.headers }, body: init?.body }), token, 'job', { action: 'stop' });
+  assert.deepEqual(await (await panel('t0k')).json(), { id: 'a1' });
+  await assert.rejects(panel('other'), /Wrong token/);
+  assert.equal(started.length, 1);
+  for (const nonce of ['', '?nonce=', '?nonce=abc', `?nonce=${'a'.repeat(65)}`, `?nonce=${'A'.repeat(64)}`]) assert.equal((await send(`/hello${nonce}`, { headers: {} })).status, 400, nonce);
+  const hello = `/hello?nonce=${'a'.repeat(64)}`;
+  assert.equal((await send(hello, { headers: { origin: 'https://evil.example' } })).status, 403);
+  assert.doesNotMatch(await (await send(hello, { headers: {} })).text(), /t0k/);
 });
 
 test('only the known actions, a web link and the advert reach a job', async (t) => {

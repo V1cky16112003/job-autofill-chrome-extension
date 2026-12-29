@@ -1,6 +1,6 @@
 // npm run setup: everything Analyse job and Customise CV need, and the daily scan for whoever wants it.
 // It says what it will do and waits for a yes. Run again, it keeps what is there and adds what is missing.
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -11,7 +11,9 @@ import * as checks from './checks.mjs';
 import * as n8n from './n8n.mjs';
 
 const CAREER_OPS = 'https://github.com/career-ops-hq/career-ops.git';
-const RELEASE = 'career-ops-v2.0.0'; // the one this app was tested with
+// The one this app was tested with. A tag can be moved to other code; its commit cannot.
+const RELEASE = 'career-ops-v2.0.0';
+const COMMIT = '540be9dd85a55de85a0855c60cbfeefb35552bab';
 const FENCE = fileURLToPath(new URL('../test/fence.live.mjs', import.meta.url));
 
 const line = (check) => `${check.ok ? ' ok ' : ' -> '} ${check.text}${check.ok ? '' : `\n     ${check.fix}`}`;
@@ -73,7 +75,11 @@ export async function setup({ daily = false, ask = askInTerminal, say = console.
   say(`\nThis will:\n${steps.map((step) => `  - ${step}.`).join('\n')}`);
   if (!await confirm('Go on?')) throw new Error('Nothing was changed.');
 
-  if (!ops.found) await must('The download of career-ops', 'git', ['-c', 'advice.detachedHead=false', 'clone', '--depth', '1', '--branch', RELEASE, CAREER_OPS, config.careerOpsDir]);
+  if (!ops.found) {
+    const what = 'The download of career-ops';
+    await must(what, 'git', ['-c', 'advice.detachedHead=false', 'clone', '--no-checkout', '--depth', '1', '--branch', RELEASE, CAREER_OPS, config.careerOpsDir]);
+    await must(what, 'git', ['checkout', '--quiet', '--detach', COMMIT], { cwd: config.careerOpsDir });
+  }
   if (!ops.ok) {
     const options = { cwd: config.careerOpsDir, env: checks.npmEnv() };
     if (!existsSync(join(config.careerOpsDir, 'node_modules', 'playwright'))) {
@@ -92,13 +98,14 @@ export async function setup({ daily = false, ask = askInTerminal, say = console.
   if (!tested) {
     say('\nTesting that Claude Code stays in its folders...');
     if ((await run(process.execPath, [FENCE], { env: { ...process.env, CLAUDE: claudePath } })).code !== 0) {
-      throw new Error(`\nThe test did not pass, so ${saved ? 'do not use Analyse job and Customise CV for now' : 'Analyse job and Customise CV stay off'}. Run setup again. If it fails again, please report the lines above.`);
+      throw new Error(`\nThe test did not pass, so ${saved ? 'do not use Analyse job and Customise CV for now' : 'Analyse job and Customise CV stay off'}. Run setup again. If it fails again, please report what "npm run doctor" says.`);
     }
     config.fence = claude.version;
   }
 
   // Last, because the job buttons work from here on.
   mkdirSync(HOME, { recursive: true, mode: 0o700 });
+  chmodSync(HOME, 0o700); // an older version of this app let other users look inside
   config.spool ||= join(HOME, 'spool');
   replaceFile(join(HOME, 'config.json'), `${JSON.stringify(config, null, 2)}\n`);
   const { dataDir, spool } = loadConfig();

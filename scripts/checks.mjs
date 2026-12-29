@@ -10,8 +10,11 @@ import { claudeArgs, claudeEnv } from '../pipeline/claude.mjs';
 const CLAUDE = '2.1.348'; // the first with every flag in pipeline/claude.mjs
 
 /** Runs a program without a shell. `quiet` returns its output instead of showing it. Never throws. */
-export const run = (command, args, { quiet = false, ...options } = {}) => new Promise((done) => {
+export const run = (command, args, { quiet = false, timeout, ...options } = {}) => new Promise((end) => {
   const child = spawn(command, args, { stdio: quiet ? ['ignore', 'pipe', 'pipe'] : 'inherit', windowsHide: true, ...options });
+  // Node's own time limit goes on waiting after a program that could not be started.
+  const timer = timeout && setTimeout(() => child.kill(), timeout);
+  const done = (result) => { clearTimeout(timer); end(result); };
   let out = '';
   let err = '';
   child.stdout?.setEncoding('utf8').on('data', (text) => { out += text; });

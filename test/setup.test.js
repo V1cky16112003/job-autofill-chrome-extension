@@ -1,12 +1,14 @@
 // Setup, start and doctor, with stand-ins for every program they run. Works on Windows, macOS and Linux.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { after, afterEach, beforeEach, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { hello } from './browser.mjs';
 
 // A home folder of its own, before anything asks where that is. The name must never show up in doctor's output.
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'Alex Morgan ')));
@@ -45,11 +47,12 @@ function programs({ fail, version = '2.1.358', signedIn = true, dataRoot } = {})
   const ran = [];
   const run = async (command, args, options = {}) => {
     const line = [command, ...args].join(' ');
-    const name = args.includes('--version') ? `${command === 'git' ? 'git' : 'claude'} version` : args[0] === 'auth' ? 'sign-in' : args.includes('clone') ? 'clone'
+    const name = args.includes('--version') ? `${command === 'git' ? 'git' : 'claude'} version` : args[0] === 'auth' ? 'sign-in' : args.includes('clone') ? 'clone' : args[0] === 'checkout' ? 'checkout'
       : args[0]?.endsWith('npm-cli.js') ? 'npm' : args.includes('chromium') ? 'browser' : /fence\.live/.test(line) ? 'fence' : /doctor\.mjs/.test(line) ? 'career-ops doctor' : line;
     ran.push({ name, command, args, options });
     if (name === fail) return { code: 1, out: '', err: '' };
-    if (name === 'clone') putCareerOps(args.at(-1), { packages: false });
+    if (name === 'clone') put(join(args.at(-1), '.git', 'HEAD'), 'x');
+    if (name === 'checkout') putCareerOps(options.cwd, { packages: false });
     if (name === 'npm') putPackages(options.cwd);
     const out = { 'git version': 'git version 2.50.1.windows.1', 'claude version': `${version} (Claude Code)`, 'sign-in': JSON.stringify({ loggedIn: signedIn, email: 'alex@example.com' }),
       'career-ops doctor': JSON.stringify({ data_root: dataRoot ?? options.cwd }) }[name] ?? '';
@@ -90,7 +93,7 @@ test('from nothing: says what it will do, does it in order, and saves the settin
   };
   await setup({ ...me, run, scan: noScan });
   me.done();
-  assert.deepEqual(p.names(), ['claude version', 'sign-in', 'git version', 'clone', 'npm', 'browser', 'career-ops doctor', 'fence']);
+  assert.deepEqual(p.names(), ['claude version', 'sign-in', 'git version', 'clone', 'checkout', 'npm', 'browser', 'career-ops doctor', 'fence']);
   const plan = me.text().indexOf('This will:');
   assert.ok(plan > 0 && plan < me.text().indexOf('Go on?'));
   for (const named of ['github.com/career-ops-hq', at('career-ops'), 'from npm', app, 'Claude plan']) assert.ok(me.text().slice(plan).includes(named), named);
@@ -98,6 +101,8 @@ test('from nothing: says what it will do, does it in order, and saves the settin
 
   const clone = p.ran.find((r) => r.name === 'clone');
   assert.deepEqual(clone.args.slice(-4), ['--branch', 'career-ops-v2.0.0', 'https://github.com/career-ops-hq/career-ops.git', at('career-ops')]);
+  assert.ok(clone.args.includes('--no-checkout'));
+  assert.match(p.ran.find((r) => r.name === 'checkout').args.at(-1), /^[0-9a-f]{40}$/, 'a tag can be moved to other code');
   const npm = p.ran.find((r) => r.name === 'npm');
   assert.ok(npm.args.includes('--ignore-scripts'));
   assert.equal(npm.options.cwd, at('career-ops'));
@@ -137,8 +142,10 @@ test('an older config.json: a bare "claude" becomes its full path, the rest stay
   putCareerOps(at('ops'));
   mkdirSync(at('my data'));
   put(configPath, JSON.stringify({ careerOpsDir: '~/ops', dataDir: '~/my data', spool: at('spool'), claude: 'claude', machine: 'pc' }));
+  chmodSync(app, 0o755);
   const p = programs();
   await setup({ ...person(['daily scan?', ''], ['Go on?', ''], ['Show the token', 'n']), run: p.run, scan: noScan });
+  if (!windows) assert.equal(statSync(app).mode & 0o077, 0, 'closed to other users of this computer');
   assert.deepEqual(p.names(), ['claude version', 'sign-in', 'git version', 'fence']);
   assert.deepEqual(config(), { careerOpsDir: at('ops'), dataDir: '~/my data', spool: at('spool'), claude: claudePath, machine: 'pc', fence: '2.1.358' });
   assert.equal(loadConfig().dataDir, at('my data'));
@@ -157,6 +164,8 @@ test('nothing is changed on a no, a missing program, a broken config.json or a f
   await fails([], { fail: 'git version' }, /Do what the arrows say/);
 
   await fails(usual, { fail: 'clone' }, /The download of career-ops failed/);
+  assert.equal((await fails(usual, { fail: 'checkout' }, /The download of career-ops failed/)).at(-1), 'checkout', 'other code than the tested one never runs');
+  rmSync(at('career-ops'), { recursive: true });
   await fails(usual, { fail: 'npm' }, /npm failed/);
   assert.ok(!existsSync(app));
   // Goes on from where it stopped.
@@ -353,6 +362,29 @@ test('finding programs: Windows needs claude.exe, npm needs no shell, and an API
   assert.deepEqual(['22.18.0', '22.19.0', '23.3.0', '23.4.0', '24.0.0'].map((v) => checks.node(v).ok), [false, true, false, true, true]);
 });
 
+test('an error in doctor itself does not print folder names', async () => {
+  await setup({ ...person(...usual), run: programs().run, scan: noScan });
+  put(join(app, 'n8n', 'setup.json'), 'null'); // damaged
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../scripts/doctor.mjs', import.meta.url))]);
+  let said = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (text) => { said += text; });
+  assert.equal(await new Promise((ok) => child.once('close', ok)), 1);
+  assert.match(said, /-> {2}The check itself failed/);
+  assert.ok(!said.includes(home) && !/\n\s+at /.test(said), said);
+});
+
+test('a program that cannot start or hangs does not hold setup up', { timeout: 10_000 }, async () => {
+  const code = (command, args, timeout) => `const { run } = await import(${JSON.stringify(new URL('../scripts/checks.mjs', import.meta.url).href)});
+    console.log((await run(${JSON.stringify(command)}, ${JSON.stringify(args)}, { quiet: true, timeout: ${timeout} })).code);`;
+  for (const script of [code(at('nothing-here'), [], 60_000), code(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], 300)]) {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let said = '';
+    child.stdout.on('data', (text) => { said += text; });
+    await new Promise((ok) => child.once('close', ok));
+    assert.notEqual(Number(said), 0);
+  }
+});
+
 test('doctor says what is wrong and how to fix it, and nothing about the user', async (t) => {
   // No server of the developer's may answer.
   const server = t.mock.method(globalThis, 'fetch', async () => { throw new Error('refused'); });
@@ -370,10 +402,15 @@ test('doctor says what is wrong and how to fix it, and nothing about the user', 
   put(at('career-ops', 'config', 'profile.yml'), 'name: Alex Morgan');
   put(at('career-ops', 'portals.yml'), 'x');
   const token = readFileSync(join(app, 'token'), 'utf8').trim();
-  server.mock.mockImplementation(async (url, { headers }) => new Response('{}', { status: headers['X-Pipeline-Token'] === token ? 200 : 401, headers: { 'content-type': 'application/json' } }));
+  // Another program on the port is recognised, and does not get the token.
+  server.mock.mockImplementation(async (url, { headers }) => { assert.equal(headers, undefined); return new Response('{}'); });
+  const squatted = await text();
+  assert.match(squatted, /-> Another program, or an older copy of this app, answers on port 8787/);
+  server.mock.mockImplementation(async (url) => new Response(JSON.stringify(hello(url, token) ?? {})));
   seen.push(await text());
   assert.doesNotMatch(seen[3], /->/);
   assert.match(seen[3], /ok The server is running/);
+  seen.push(squatted);
 
   // The daily scan: on, silent for hours, and an email that never went out.
   put(join(app, 'spool', 'daily-on'), '');
@@ -381,8 +418,8 @@ test('doctor says what is wrong and how to fix it, and nothing about the user', 
   put(join(app, 'spool', 'pending-send'), JSON.stringify({ at: Date.now() - 60 * 60_000 }));
   put(join(app, 'n8n', 'setup.json'), JSON.stringify({ email: 'alex@example.com', repo: '/elsewhere' }));
   seen.push(await text());
-  assert.match(seen[4], /-> The daily scan was set up for another version or folder/);
-  assert.match(seen[4], /-> The last daily email was not sent/);
+  assert.match(seen[5], /-> The daily scan was set up for another version or folder/);
+  assert.match(seen[5], /-> The last daily email was not sent/);
 
   if (!windows) { writeFileSync(join(app, 'token'), token, { mode: 0o644 }); statSync(join(app, 'token')); }
   put(configPath, JSON.stringify({ ...config(), dataDir: at('gone') }));
@@ -390,5 +427,9 @@ test('doctor says what is wrong and how to fix it, and nothing about the user', 
   put(configPath, '{ "careerOpsDir": "/Users/alex/secret');
   seen.push(await text());
   for (const s of seen.slice(-2)) assert.match(s, /-> The settings in ~\/\.job-pipeline\/config\.json do not work/);
+  rmSync(join(app, 'token'));
+  mkdirSync(join(app, 'token')); // as unreadable as a file of another user
+  seen.push(await text());
+  assert.match(seen.at(-1), /-> The token cannot be read/);
   for (const s of seen) for (const private_ of [home, 'Alex', 'alex', 'Morgan', '@', token, 'elsewhere', tmpdir()]) assert.ok(!s.includes(private_), `${private_} in: ${s}`);
 });

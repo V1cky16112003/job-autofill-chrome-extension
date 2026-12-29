@@ -98,21 +98,30 @@ export const NOT_RUNNING = 'The server is not running on this computer. Start it
 // `final` marks a failure that polling again cannot fix.
 export const final = (message) => Object.assign(new Error(message), { final: true });
 
+const bytes = (text) => new TextEncoder().encode(text);
+const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+/** Asks the server on this computer. Another user of it could be listening there instead, so nothing personal is sent,
+ *  not even the token, before the server has proved that it knows the token. */
+export async function send(fetch, token, path, body) {
+  const ask = (...args) => fetch(...args).catch((e) => { throw e.final ? e : new Error(NOT_RUNNING); });
+  const nonce = hex(crypto.getRandomValues(new Uint8Array(32)));
+  const hello = await ask(`${SERVER}/hello?nonce=${nonce}`);
+  const proof = hello.ok && (await hello.json().catch(() => null))?.proof;
+  if (!proof) throw final('An older copy of the server, or another program, answers on this computer. Close it, then run "npm start".');
+  const key = await crypto.subtle.importKey('raw', bytes(token), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  if (proof !== hex(await crypto.subtle.sign('HMAC', key, bytes(nonce)))) throw final('Wrong token. Paste it again under "Connection". If that does not help, run "npm run doctor".');
+  return ask(`${SERVER}/${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'X-Pipeline-Token': token, ...(body && { 'Content-Type': 'application/json' }) },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+}
+
 async function request({ fetch, storage }, path, body) {
   const { n8nToken } = await storage.get('n8nToken');
   if (!n8nToken) throw final('Paste your token under "Connection" first.');
-  let res;
-  try {
-    res = await fetch(`${SERVER}/${path}`, {
-      method: body ? 'POST' : 'GET',
-      headers: { 'X-Pipeline-Token': n8nToken, ...(body && { 'Content-Type': 'application/json' }) },
-      ...(body && { body: JSON.stringify(body) }),
-    });
-  } catch (e) {
-    if (e.final) throw e;
-    throw new Error(NOT_RUNNING);
-  }
-  if (res.status === 404) throw final('The server on this computer is older than this extension. Update it and start it again.');
+  const res = await send(fetch, n8nToken, path, body);
   const reply = await res.json().catch(() => { if (res.ok) throw new Error('The server sent an unreadable reply.'); });
   // Asking again cannot fix a refusal (a wrong token, or not set up); a fault may pass.
   if (!res.ok) throw (res.status < 500 ? final : Error)(reply?.error ?? `The server replied ${res.status}.`);

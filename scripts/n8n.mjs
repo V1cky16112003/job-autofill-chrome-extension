@@ -102,7 +102,7 @@ async function works() {
   return (await run(process.execPath, ['-e', 'require("sqlite3"); require("isolated-vm")'], { cwd: DIR, quiet: true })).code === 0;
 }
 
-/** Downloads n8n. Every file is checked against the committed lock file, and the packages' own install scripts do not run. */
+/** Downloads n8n. Every package is checked against the committed lock file, and the packages' own install scripts do not run. */
 async function install() {
   mkdirSync(DIR, { recursive: true, mode: 0o700 });
   if (await works()) return;
@@ -110,6 +110,7 @@ async function install() {
   const npm = (...args) => run(process.execPath, [npmCli(), ...args, '--no-audit', '--no-fund'], { cwd: DIR, env: npmEnv() });
   await npm('ci', '--ignore-scripts', '--loglevel=error');
   // Except these two, which cannot work without: its database, and what keeps workflow code in a box.
+  // The database's script downloads a file from its GitHub releases, which the lock file does not cover.
   await npm('rebuild', 'sqlite3', 'isolated-vm');
   if (!await works()) throw new Error('n8n could not be installed. The messages above say why. The rest of this app works without it.');
 }

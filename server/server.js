@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { dirname, join } from 'node:path';
@@ -103,9 +103,14 @@ export const createServer = (token, ask = askClaude, jobs = { start: startJob, s
     // own GET cannot carry the token without a question to this server first, which is refused here.
     const allowed = fromExtension(origin) || (req.method === 'GET' && origin === undefined);
     if (!allowed) return reply(403, { error: 'Extension only' });
-    // The token keeps out other extensions and programs, which can fake it.
-    if (!token || !timingSafeEqual(digest(req.headers['x-pipeline-token']), digest(token))) return reply(401, { error: 'Wrong token. Paste it again under "Connection".' });
     const [path, query] = req.url.split('?');
+    // The panel asks this before it sends anything: another program that took this port cannot answer it, and never sees the token.
+    if (token && req.method === 'GET' && path === '/hello') {
+      const nonce = new URLSearchParams(query).get('nonce');
+      return /^[0-9a-f]{64}$/.test(nonce) ? reply(200, { proof: createHmac('sha256', token).update(nonce).digest('hex') }) : reply(400, { error: 'Bad request' });
+    }
+    // The token keeps out other extensions and programs, which can fake the origin.
+    if (!token || !timingSafeEqual(digest(req.headers['x-pipeline-token']), digest(token))) return reply(401, { error: 'Wrong token. Paste it again under "Connection".' });
     try {
       switch (`${req.method} ${path}`) {
         case 'POST /answers': {

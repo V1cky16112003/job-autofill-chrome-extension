@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { browserOptions } from './browser.mjs';
-import { activeCv, analyseJob, customiseJob, cvNote, dailyScan, linkedInAdvert, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv, view } from '../extension/job.js';
+import { browserOptions, hello } from './browser.mjs';
+import { activeCv, analyseJob, customiseJob, cvNote, dailyScan, linkedInAdvert, resume, saveToken, send, shownFor, stopJobs, submit, useCustomCv, useMainCv, view } from '../extension/job.js';
 
 const MAIN = { name: 'main.pdf', base64: 'bWFpbg==' };
 const role = (over) => ({ status: 'scored', company: 'Acme', title: 'Analyst', score: 4.2, verdict: 'Good fit', gaps: ['dbt'], reason: '', ...over });
@@ -33,6 +33,8 @@ function setup(data, ...replies) {
     storage: fakeStorage({ n8nToken: 't0k', ...data }),
     wait: async () => {},
     fetch: async (url, init) => {
+      const proof = hello(url);
+      if (proof) return { ok: true, status: 200, json: async () => proof };
       calls.push({ url, ...init });
       assert.ok(calls.length < 100, 'polling never stopped');
       const reply = replies.length > 1 ? replies.shift() : replies[0];
@@ -147,6 +149,22 @@ test('a two-page CV shows the warning', () => {
   assert.equal(view(done({ cv: tailored })).warning, '');
 });
 
+test('another program on the port gets neither the token nor anything else', async () => {
+  const proofs = [];
+  const squatter = (answer) => async (address, init) => {
+    assert.match(address, /^http:\/\/127\.0\.0\.1:8787\/hello\?nonce=[0-9a-f]{64}$/, 'only this question is asked');
+    assert.equal(init, undefined, 'without the token');
+    proofs.push(hello(address));
+    return answer(address);
+  };
+  const ok = (body) => new Response(JSON.stringify(body));
+  const answers = [[/another program/, () => new Response('<html>')], [/another program/, () => new Response('{}', { status: 401 })], [/another program/, () => ok(null)],
+    [/Wrong token/, (address) => ok(hello(address, 'guess'))], [/Wrong token/, () => ok(proofs[0])]]; // the last one heard an earlier answer
+  for (const [why, answer] of answers) {
+    await assert.rejects(send(squatter(answer), 't0k', 'answers', { cv: 'secret' }), (err) => why.test(err.message) && err.final);
+  }
+});
+
 test('a server that is not running says how to start it; a refusal says why', async () => {
   const request = { action: 'analyse', url: 'https://x.test/1', jobText: 'ad', label: 'Tab' };
   const down = setup({}, new TypeError('fetch failed'));
@@ -154,7 +172,7 @@ test('a server that is not running says how to start it; a refusal says why', as
   assert.match(down.last().line, /^Tab: The server is not running.*npm start/);
   assert.equal(down.last().busy, false);
 
-  for (const [code, why] of [[401, /Wrong token/], [409, /npm run setup/], [404, /older than this extension/]]) {
+  for (const [code, why] of [[401, /Wrong token/], [409, /npm run setup/]]) {
     const wrong = setup({ jobs: { [request.url]: { id: 'a1', ...request } } }, code);
     await resume(wrong.deps, wrong.show);
     assert.match(wrong.last().line, why);
