@@ -166,6 +166,7 @@ test('Fill never submits, never sends a personal question to the AI, and never f
   await save(panel, { profile, n8nToken: 't0k' });
   await agree(panel, 'drafts');
   await panel.reload();
+  await panel.waitForSelector('body:not(.gated)'); // a click before that is lost
   const job = await ctx.newPage();
   await job.goto(url);
   await job.bringToFront();

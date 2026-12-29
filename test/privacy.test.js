@@ -151,6 +151,7 @@ test('nothing goes to this computer before Allow, and "Not now" is respected', a
   await firstRun(panel);
   await save(panel, { profile: DATA.profile, cv: DATA.cv, n8nToken: DATA.n8nToken });
   await panel.reload();
+  await panel.waitForSelector('body:not(.gated)'); // a click before that is lost
   const job = await session.ctx.newPage();
   await job.goto(url);
   await job.bringToFront();
