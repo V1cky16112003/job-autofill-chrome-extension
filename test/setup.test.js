@@ -76,7 +76,8 @@ function person(...answers) {
 const noScan = { installed: () => null, rightNode: () => true, VERSION: '1.2.3', setupDaily: async () => assert.fail('nobody asked for the daily scan') };
 const usual = [['Press Enter to download', ''], ['daily scan?', ''], ['Go on?', ''], ['Show the token', 'n']];
 
-beforeEach(() => put(claudePath, 'x'));
+process.env.npm_execpath = at('npm-cli.js'); // wherever npm is on this computer
+beforeEach(() => { put(claudePath, 'x'); put(process.env.npm_execpath, 'x'); });
 afterEach(() => { for (const name of readdirSync(home)) rmSync(at(name), { recursive: true, force: true }); });
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -338,7 +339,7 @@ test('finding programs: Windows needs claude.exe, npm needs no shell, and an API
   assert.equal(find('win32', join('/a', 'claude.cmd')), undefined);
   assert.equal(find('linux', join('/b', 'claude')), join('/b', 'claude'));
   assert.equal(find('darwin', claudePath), windows ? undefined : claudePath);
-  assert.match(checks.npmCli({}), /npm-cli\.js$/);
+  assert.match(checks.npmCli({}, () => true), /npm-cli\.js$/);
   assert.equal(checks.npmCli({ npm_execpath: '/x/npm-cli.js' }, () => true), '/x/npm-cli.js');
   assert.throws(() => checks.npmCli({ npm_execpath: '/x/pnpm.cjs' }, () => false), /npm run setup/);
 
