@@ -66,6 +66,7 @@ export async function doctor(run = checks.run) {
       found.push(config.fence === claude.version ? ok('Claude Code stays in its folders')
         : wrong('This version of Claude Code was not tested yet for staying in its folders', 'Run "npm run setup".'));
     }
+    if (config.plainCareerOps) found.push(ok('Analyse job and Customise CV run your own career-ops, without the fence (your setting)'));
     found.push(...dailyScan(config));
   }
   const path = join(HOME, 'token');

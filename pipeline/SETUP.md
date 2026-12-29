@@ -165,11 +165,25 @@ Run `npm run setup` again: it keeps these settings and checks them. Set up the d
 
 ## The fact check blocked my CV
 
-career-ops compares every tailored CV with your `cv.md`. It refuses one that says you did something else, for example "Built a model" where your CV says "Trained a model". Claude gets two chances to correct it. If you still get no CV:
+career-ops compares every tailored CV with your `cv.md`. It refuses one that says you did something else, for example "Built a model" where your CV says "Trained a model". Claude gets two chances to correct it, and two more to cut a CV that is over your `max_pages`. If you still get no CV:
 
 1. Press **Customise CV** again. Claude does not write the same CV twice.
 2. If your `cv.md` is out of date, correct it there. If you did both, write both: "Built and trained a model".
 3. To allow one word everywhere, add it to `config/cv-facts.json` next to your `cv.md`, for example `{ "allow_swaps": ["trained -> built"] }`. Do this only if it is true.
+
+## Run your own career-ops, without the fence
+
+Do you use career-ops by hand and want the two buttons to do exactly the same? Add this line to `~/.job-pipeline/config.json` and restart `npm start`:
+
+```json
+"plainCareerOps": true,
+```
+
+**Analyse job** then runs `/career-ops oferta <link>` and **Customise CV** runs `/career-ops pdf <link>` in your career-ops folder, with your rules, templates and Claude Code settings. This app adds no checks: it only finds the finished report or PDF. career-ops' own checks stay.
+
+**Know the risk.** An advert is written by a stranger, and Claude reads it while it can run commands, open web pages and read files on your computer. Claude Code's `auto` mode judges risky steps itself, but it can be wrong. Without this line Claude has no such access. A run also takes longer and uses more of your Claude plan.
+
+The daily scan always keeps the fence, because nobody watches it.
 
 ## Behaviour to know
 

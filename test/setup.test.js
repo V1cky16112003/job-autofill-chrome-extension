@@ -121,7 +121,7 @@ test('from nothing: says what it will do, does it in order, and saves the settin
 test('run again: keeps every setting and the token, and downloads nothing', async () => {
   await setup({ ...person(...usual), run: programs().run, scan: noScan });
   const token = readFileSync(join(app, 'token'), 'utf8');
-  put(configPath, JSON.stringify({ ...config(), machine: 'pc', gitSync: true, mine: 1 }));
+  put(configPath, JSON.stringify({ ...config(), machine: 'pc', gitSync: true, plainCareerOps: true, mine: 1 }));
   const before = config();
   const p = programs();
   const me = person(['daily scan?', 'no'], ['Go on?', 'yes'], ['Show the token', 'y']);
@@ -149,6 +149,11 @@ test('an older config.json: a bare "claude" becomes its full path, the rest stay
   assert.deepEqual(p.names(), ['claude version', 'sign-in', 'git version', 'fence']);
   assert.deepEqual(config(), { careerOpsDir: at('ops'), dataDir: '~/my data', spool: at('spool'), claude: claudePath, machine: 'pc', fence: '2.1.358' });
   assert.equal(loadConfig().dataDir, at('my data'));
+  // Only a real true takes the fence away.
+  for (const value of ['false', 'true', 1, null]) {
+    put(configPath, JSON.stringify({ ...config(), plainCareerOps: value }));
+    assert.throws(() => loadConfig(), /"plainCareerOps" in .* must be true or false/);
+  }
 });
 
 test('nothing is changed on a no, a missing program, a broken config.json or a failed fence', async () => {
@@ -410,6 +415,10 @@ test('doctor says what is wrong and how to fix it, and nothing about the user', 
   seen.push(await text());
   assert.doesNotMatch(seen[3], /->/);
   assert.match(seen[3], /ok The server is running/);
+  assert.doesNotMatch(seen[3], /without the fence/);
+  put(configPath, JSON.stringify({ ...config(), plainCareerOps: true }));
+  assert.match(await text(), /ok Analyse job and Customise CV run your own career-ops, without the fence/);
+  put(configPath, JSON.stringify({ ...config(), plainCareerOps: false }));
   seen.push(squatted);
 
   // The daily scan: on, silent for hours, and an email that never went out.

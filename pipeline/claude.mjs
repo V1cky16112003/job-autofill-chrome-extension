@@ -1,4 +1,4 @@
-// The one place Claude is started. Adverts are written by strangers, so Claude runs fenced: it has no shell,
+// The one place Claude is started. Adverts are written by strangers, so by default Claude runs fenced: it has no shell,
 // no web fetch, no connectors, and none of the user's plugins, hooks or skills. See test/fence.live.mjs.
 import { spawn, spawnSync } from 'node:child_process';
 
@@ -13,9 +13,15 @@ const PRIVATE = [
   'data/references.md', 'data/contacts.tsv', 'data/Connections.csv', 'data/reply-candidates.json', 'data/reply-proposals/**', 'interview-prep/sessions/**', // other people
 ];
 
+// "plainCareerOps" in config.json: the user's own career-ops, run as they do by hand, with their settings and every tool.
+// Claude Code judges the risky steps itself. Their choice, for the two buttons only.
+const plainArgs = (config, prompt) => ['-p', prompt, '--model', 'sonnet', '--effort', 'low', '--permission-mode', 'auto',
+  '--no-session-persistence', '--output-format', 'json', '--add-dir', config.dataDir];
+
 // `writeDir` is the only folder Claude may write in. Without it Claude can only read, and gets no web search either.
 // `readDir` is one more folder it may read. `schema` is the JSON its answer must match.
-export function claudeArgs(config, prompt, { writeDir, readDir, schema } = {}) {
+export function claudeArgs(config, prompt, { writeDir, readDir, schema, plain } = {}) {
+  if (plain) return plainArgs(config, prompt);
   const roots = [config.careerOpsDir, config.dataDir];
   // In a rule these characters are a pattern, so the rule would miss the folder it names.
   const odd = [...roots, ...(writeDir ? [writeDir] : [])].find((dir) => /[*?[\]{}!]/.test(dir));

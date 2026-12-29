@@ -34,6 +34,8 @@ export function loadConfig() {
     // A bare "claude" stays a PATH lookup.
     if (name !== 'claude' || /^~/.test(config[name])) config[name] = fullPath(config[name]);
   }
+  // Anything else, such as "false" in quotes, must not take the fence away.
+  if (![undefined, true, false].includes(config.plainCareerOps)) throw new Error(`"plainCareerOps" in ${path} must be true or false, without quotes.`);
   // Claude's fence names these folders, so a link must not hide where they really are.
   for (const name of ['careerOpsDir', 'dataDir']) {
     try { config[name] = realpathSync(config[name]); } catch { throw new Error(`"${name}" in ${path} is not a folder: ${config[name]}`); }
