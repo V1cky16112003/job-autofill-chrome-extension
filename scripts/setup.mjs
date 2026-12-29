@@ -67,7 +67,8 @@ export async function setup({ daily = false, ask = askInTerminal, say = console.
     !ops.ok && 'Download what career-ops needs from npm, and its browser for reading adverts and printing CVs (about 500 MB)',
     !tested && 'Test on made-up files that Claude Code cannot leave its folders. It uses a little of your Claude plan and takes up to 2 minutes',
     `${saved ? 'Update' : 'Save'} the settings of this app in ${HOME}`,
-    canDaily && `Download n8n ${scan.VERSION} from npm to ${join(HOME, 'n8n')} (about 3 GB), and ask for an email login. n8n has its own licence, free for personal use: https://docs.n8n.io/sustainable-use-license`,
+    canDaily && before && 'Update the daily scan, and download what is missing or changed of n8n',
+    canDaily && !before && `Download n8n ${scan.VERSION} from npm to ${join(HOME, 'n8n')} (about 3 GB), and ask for an email login. n8n has its own licence, free for personal use: https://docs.n8n.io/sustainable-use-license`,
   ].filter(Boolean);
   say(`\nThis will:\n${steps.map((step) => `  - ${step}.`).join('\n')}`);
   if (!await confirm('Go on?')) throw new Error('Nothing was changed.');
@@ -107,7 +108,7 @@ export async function setup({ daily = false, ask = askInTerminal, say = console.
 
   if (canDaily) {
     await scan.setupDaily({ ask, confirm, say });
-    say('The daily scan is set up. It is off until you turn on "Daily job scan" in the panel, under Settings.');
+    say('The daily scan is set up. Turn it on or off in the panel: Settings, "Daily job scan". It starts switched off.');
   }
 
   const you = checks.you(dataDir);
