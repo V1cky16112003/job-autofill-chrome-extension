@@ -10,11 +10,9 @@
     "https://jobs.lever.co/*",
     "https://jobs.eu.lever.co/*",
     "https://jobs.ashbyhq.com/*",
-    "https://*.myworkdayjobs.com/*",
-    "http://127.0.0.1:8787/*",
-    "http://127.0.0.1:5678/*"
+    "https://*.myworkdayjobs.com/*"
   ],
-  "optional_host_permissions": ["https://*/*"],
+  "optional_host_permissions": ["https://*/*", "http://127.0.0.1:8787/*", "http://127.0.0.1:5678/*"],
   "background": { "service_worker": "background.js" },
   "side_panel": { "default_path": "panel.html" },
   "action": { "default_title": "Open Job Autofill" }

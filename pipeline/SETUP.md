@@ -207,7 +207,7 @@ Start `n8n start`, open `http://localhost:5678`, make the owner account. For eac
 3. Make a token: `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`
 4. n8n credential **Header Auth**: name `X-Pipeline-Token`, value = the token. Select it on **both** webhook nodes.
 5. **Publish** both workflows.
-6. In the extension (load `extension/` unpacked), paste the token under **n8n connection**. For AI drafts, also save it as the only line of `~/.job-pipeline/token`.
+6. In the extension (load `extension/` unpacked), paste the token under **n8n connection**. Turn on **Analyse job and Customise CV** under **Privacy** and allow `127.0.0.1` when Chrome asks. For AI drafts, also save it as the only line of `~/.job-pipeline/token`.
 
 The password and token stay in n8n, the extension and that file, never in a repo. If you export a workflow back into this repo, delete the `credentials` blocks and restore the placeholders; `npm test` checks this.
 
@@ -273,4 +273,4 @@ Log out and in: one email arrives (after scoring, which can take hours). An hour
 - Only one error email per day is sent for failures inside a run.
 - The webhooks workflow keeps no executions, because they hold the advert and the token. An install from before this change: open the workflow's **Settings** in n8n and set **Save failed production executions** to **Do not save**, or import the file again.
 - The daily scan is off until you turn on **Daily job scan** in the panel. An install that already ran it stays on.
-- Files of finished jobs in the spool folder are deleted after 7 days.
+- Files of finished jobs in the spool folder are deleted once they are 7 days old, the next time a job or a daily scan runs.

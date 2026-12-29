@@ -21,7 +21,9 @@ test('profile facts match only their own question', () => {
 });
 
 test('sensitive questions and agreements never reach the AI', () => {
-  for (const q of ['Do you require visa sponsorship?', 'Are you legally authorized to work here?', 'Expected salary', 'Gender', 'Are you a permanent resident?', 'Do you consider yourself to be neurodivergent?', '🇺🇸 Are you a US Person?*', 'AI Policy for Application*', 'Pronouns'])
+  for (const q of ['Do you require visa sponsorship?', 'Are you legally authorized to work here?', 'Expected salary', 'Gender', 'Are you a permanent resident?', 'Do you consider yourself to be neurodivergent?', '🇺🇸 Are you a US Person?*', 'AI Policy for Application*', 'Pronouns',
+    'What is your expected pay?', 'What is your desired hourly rate?', 'Current wage', 'What are your remuneration expectations?', 'Do you require any reasonable adjustments for the interview?', 'Do you need any accommodations during the hiring process?',
+    'Do you have a long-term condition or impairment?', 'Do you identify as LGBTQ+?', 'What is your ancestry?', 'Will you require H-1B now or in the future?', 'Do you hold settled status?', 'Do you have the right to live and work in the UK?'])
     assert.ok(r(q).reason, q);
   assert.equal(r('What languages do you use?'), null);
   assert.ok(r('GDPR', {}, { gdpr: ['Yes'] }).reason, 'agreements ignore saved answers');

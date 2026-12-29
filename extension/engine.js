@@ -424,6 +424,31 @@ globalThis.jobFill ??= (() => {
     el?.focus({ preventScroll: true });
   }
 
+  const CONTROLS = 'input:not([type=hidden], [type=submit], [type=button]), textarea, select, button[aria-haspopup], [role=combobox], [role=radio], [role=checkbox], [contenteditable=true]';
+  // A box with its question: as far up as it is alone there, and never as far as an advert.
+  function questionOf(el) {
+    const alone = (box) => [...box.querySelectorAll(CONTROLS)].every((c) => c === el || el.contains(c) || c.contains(el) || (el.name && c.name === el.name));
+    let box = el;
+    while (box.parentElement && box.parentElement !== document.body && alone(box.parentElement) && box.parentElement.innerText?.length < 600) box = box.parentElement;
+    return box;
+  }
+  function textWithout(skip) {
+    const read = (el) => {
+      if (skip.includes(el) || getComputedStyle(el).display === 'none') return '';
+      if (!skip.some((s) => el.contains(s))) return el.innerText ?? '';
+      return [...el.childNodes].map((n) => (n.nodeType === 3 ? n.data.trim() : n.nodeType === 1 ? read(n) : '')).filter(Boolean).join('\n');
+    };
+    return read(document.body);
+  }
+  /** The page without its form: the questions and the answers shown there are not part of the advert. */
+  function pageText() {
+    const outside = (forms) => [...document.querySelectorAll(CONTROLS)].filter((el) => !forms.some((f) => f.contains(el))).map(questionOf);
+    const forms = [...document.querySelectorAll(site.root ? `${site.root}, form` : 'form')];
+    const text = textWithout([...forms, ...outside(forms)]);
+    // Some sites wrap the whole page in one form.
+    return text.length >= 200 || site.root ? text : textWithout(outside([]));
+  }
+
   /** The advert. Lever and Ashby keep it on the page above the form. */
   async function jobText() {
     const parent = location.pathname.match(/^(.*)\/(?:apply(?:\/\w+)?|application)\/?$/)?.[1];
@@ -436,7 +461,7 @@ globalThis.jobFill ??= (() => {
         console.warn('[Job Autofill] could not read the advert page', e);
       }
     }
-    return document.body.innerText.slice(0, 30000);
+    return pageText().slice(0, 30000);
   }
 
   return { known: !!site.host, steps: !!site.workday, signIn, addEntries, scan, fill, focus, jobText };

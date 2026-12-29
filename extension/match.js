@@ -19,8 +19,13 @@ const RULES = [
 ];
 
 // AI never answers these: they need your own saved answer.
-const SENSITIVE =
-  /\b(visas?|sponsor\w*|right to work|work permit|legally|authori[sz]\w*|eligib\w*|citizen\w*|residen(t|cy)|nationality|immigration|salary|compensation|pay expect\w*|rate expect\w*|gender|sex|sexual|transgender|pronouns?|race|racial|ethnic\w*|hispanic|latin[oax]|disab\w*|neuro\w*|health|medical|us person|address|veteran|military|religio\w*|marital|pregnan\w*|age|date of birth|criminal|convict\w*|clearance|national insurance|social security|passport|relatives?|family members?)\b/;
+const SENSITIVE = new RegExp(`\\b(${[
+  'visas?', 'sponsor\\w*', 'right to (work|live)', 'work (permit|rights|status)', 'legally', 'authori[sz]\\w*', 'eligib\\w*', 'citizen\\w*', 'residen(t|cy)', 'nationality', 'immigration', 'h ?1b', 'green card', '(pre )?settled status', 'leave to remain', 'share code', 'us person', 'passport',
+  'salary', 'compensation', 'pay', 'wages?', 'remuneration', 'earn(ings?)?', '(hourly|daily|day|expected|desired|current) (rate|package)', 'rate expect\\w*', 'bonus',
+  'gender', 'sex', 'sexual', 'transgender', 'non binary', 'pronouns?', 'lgbt\\w*', 'identify', 'race', 'racial', 'ethnic\\w*', 'ancestry', 'heritage', 'hispanic', 'latin[oax]', 'religio\\w*', 'faith', 'political', 'trade union', 'marital', 'veteran', 'military',
+  'disab\\w*', 'neuro\\w*', 'health', 'medical', 'medication', 'illness\\w*', 'impairments?', '(long term|health|medical) conditions?', 'adjustments?', 'accommodations?', 'vaccin\\w*', 'pregnan\\w*', 'carer', 'caring responsibilit\\w*', 'caregiver',
+  'address', 'age', 'date of birth', 'dob', 'criminal', 'convict\\w*', 'arrest\\w*', 'clearance', 'background check', 'credit (check|history)', 'bankrupt\\w*', 'national insurance', 'social security', 'ssn', 'bank (account|details)', 'relatives?', 'family members?',
+].join('|')})\\b`);
 // Legal agreements are never ticked for you, not even from a saved answer.
 const CONSENT = /\b(i (agree|consent|accept|acknowledge|certify|confirm)|consent|privacy|policy|gdpr|terms|agreement|certify|acknowledge)\b/;
 

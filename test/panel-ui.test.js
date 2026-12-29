@@ -1,10 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { chromium } from 'playwright';
-import { browserOptions } from './browser.mjs';
+import { agree, fakePermissions, firstRun, launch, save } from './browser.mjs';
 
 // PANEL_SHOTS=<folder> also saves a screenshot of each screen.
 const shots = process.env.PANEL_SHOTS;
@@ -15,15 +12,11 @@ const form = `<title>Analyst</title><form>
   <label for="c">What is your favourite chart?</label><input id="c" required></form>`;
 
 test('the side panel: profile page, job card, fill, answers and CV', async (t) => {
-  const ext = path.resolve(import.meta.dirname, '../extension');
-  const ctx = await chromium.launchPersistentContext(mkdtempSync(path.join(tmpdir(), 'jobfill-ui-')), {
-    ...browserOptions, headless: true, viewport: { width: 360, height: 820 }, deviceScaleFactor: 1.5,
-    args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
-  });
+  const { ctx, panelUrl } = await launch({ viewport: { width: 360, height: 820 }, deviceScaleFactor: 1.5 });
   t.after(() => ctx.close());
   await ctx.route(/^https:/, (route) => route.fulfill({ contentType: 'text/html', body: form }));
-  const worker = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'));
   const panel = await ctx.newPage();
+  await fakePermissions(panel);
   const errors = [];
   panel.on('pageerror', (e) => errors.push(e.message));
   panel.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
@@ -32,7 +25,8 @@ test('the side panel: profile page, job card, fill, answers and CV', async (t) =
     await panel.waitForTimeout(1200);
     await panel.screenshot({ path: path.join(shots, `${name}.png`) });
   };
-  await panel.goto(`chrome-extension://${new URL(worker.url()).host}/panel.html`);
+  await panel.goto(panelUrl);
+  await firstRun(panel);
 
   // First run opens the profile. Saving returns to the main page and shows the name.
   await panel.waitForSelector('#setup.open');
@@ -61,10 +55,10 @@ test('the side panel: profile page, job card, fill, answers and CV', async (t) =
   await shot('3-original-cv');
   await panel.click('#original .back');
 
-  await panel.evaluate((u) => chrome.storage.local.set({ jobs: { [u]: {
-    url: u, id: 'x', cv: { name: 'Northwind CV.pdf', base64: btoa('%PDF-1.4'), company: 'Northwind', at: 1 },
+  await save(panel, { jobs: { [url]: {
+    url, id: 'x', cv: { name: 'Northwind CV.pdf', base64: Buffer.from('%PDF-1.4').toString('base64'), company: 'Northwind', at: 1 },
     last: { state: 'done', cv: { name: 'Northwind CV.pdf', pages: 2 }, role: { status: 'scored', score: 4.2, title: 'Data Analyst', company: 'Northwind', verdict: 'Strong match. Your SQL and reporting work covers most of the advert.', gaps: ['No dbt experience shown'] } },
-  } } }), url);
+  } } });
   const job = await ctx.newPage();
   await job.goto(url);
   await job.bringToFront();
@@ -90,8 +84,9 @@ test('the side panel: profile page, job card, fill, answers and CV', async (t) =
   await panel.evaluate(() => document.getElementById('mainCv').click());
   await panel.waitForFunction(() => document.getElementById('usingKind').textContent === 'Your original CV');
 
-  // The daily switch: unusable without a token, then it shows and changes what the pipeline has saved.
-  assert.equal(await panel.isDisabled('#daily'), true);
+  // The daily switch: asks first, is unusable without a token, then shows and changes what the pipeline has saved.
+  assert.equal(await panel.textContent('#dailyNote'), 'Asks you first');
+  await agree(panel, 'jobs');
   let dailyOn = true;
   await ctx.route('http://127.0.0.1:5678/**', (route) => {
     const body = route.request().postDataJSON();
@@ -122,10 +117,7 @@ test('the side panel: profile page, job card, fill, answers and CV', async (t) =
 
 // The two promises the whole tool rests on. If a change breaks this test, the change is wrong.
 test('Fill never submits, never sends a personal question to the AI, and never fills a hidden box', async (t) => {
-  const ext = path.resolve(import.meta.dirname, '../extension');
-  const ctx = await chromium.launchPersistentContext(mkdtempSync(path.join(tmpdir(), 'jobfill-rules-')), {
-    ...browserOptions, headless: true, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
-  });
+  const { ctx, panelUrl } = await launch();
   t.after(() => ctx.close());
   const personal = ['Do you need visa sponsorship?', 'Expected salary', 'Do you have a disability?', 'Gender', 'What is your ethnicity?', 'Date of birth'];
   const page = `<!doctype html><form id="application-form" onsubmit="window.sent = true">
@@ -146,11 +138,13 @@ test('Fill never submits, never sends a personal question to the AI, and never f
     if (r.method() !== 'GET') requests.push({ unexpected: r.url() });
     return route.fulfill({ contentType: 'text/html', body: page });
   });
-  const worker = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'));
   const panel = await ctx.newPage();
-  await panel.goto(`chrome-extension://${new URL(worker.url()).host}/panel.html`);
-  const profile = { firstName: 'Alex', lastName: 'Morgan', email: 'alex@example.com', phone: '+44 7700 900123', address: '1 Secret Road', postcode: 'N1 1AA', location: 'London, United Kingdom', country: 'United Kingdom', skills: 'SQL', jobs: [], education: [], useAi: true };
-  await panel.evaluate((p) => chrome.storage.local.set({ profile: p, n8nToken: 't0k' }), profile);
+  await fakePermissions(panel);
+  await panel.goto(panelUrl);
+  await firstRun(panel);
+  const profile = { firstName: 'Alex', lastName: 'Morgan', email: 'alex@example.com', phone: '+44 7700 900123', address: '1 Secret Road', postcode: 'N1 1AA', location: 'London, United Kingdom', country: 'United Kingdom', skills: 'SQL', jobs: [], education: [] };
+  await save(panel, { profile, n8nToken: 't0k' });
+  await agree(panel, 'drafts');
   await panel.reload();
   const job = await ctx.newPage();
   await job.goto(url);
@@ -176,7 +170,7 @@ test('Fill never submits, never sends a personal question to the AI, and never f
   assert.doesNotMatch(JSON.stringify(requests[0].body), /Secret Road|N1 1AA|7700|alex@|Morgan/);
 
   // With drafts off, nothing leaves the job page at all.
-  await panel.evaluate((p) => chrome.storage.local.set({ profile: { ...p, useAi: false } }), profile);
+  await panel.evaluate(async () => (await import('./gate.js')).consent.record('drafts', false));
   await job.fill('#c', '');
   await fill();
   assert.equal(requests.length, 1);

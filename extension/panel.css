@@ -42,6 +42,18 @@ fieldset { margin: 0; border: 0; padding: 0; }
 .sub { transform: translateX(100%); visibility: hidden; }
 .sub.open { transform: none; visibility: visible; }
 .pushed #root { transform: translateX(-28%); opacity: 0; visibility: hidden; }
+/* Agreement and passphrase, before the rest is there at all. */
+.gated > :is(#root, #dock) { display: none; }
+.pushed > .gate { visibility: hidden; }
+.offer { margin-top: 20px; }
+.gate > .wide, .sub > .wide, #change > .wide { margin-top: 16px; }
+.wide + .wide { margin-top: 10px !important; }
+.gate > .foot { margin: 0 4px 14px; }
+.gate > .group + .foot { margin-top: 12px; }
+.gate > .large + .foot:empty, [role=alert]:empty, [role=status].foot:empty { display: none; }
+label.row.stack input[type=password] { display: block; width: 100%; min-height: 40px; margin: 8px 0 4px; padding: 0 13px; border-radius: 14px; background: var(--field); text-align: left; }
+.row b { font-weight: 600; }
+code { font: inherit; color: var(--ink); }
 .large { padding: 26px 4px 14px; font-size: 32px; line-height: 1.1; font-weight: 700; letter-spacing: -.022em; }
 .bar { position: sticky; top: 0; z-index: 2; display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; padding: 14px 0 18px; }
 /* Content softens as it passes under the title. */
@@ -70,6 +82,7 @@ small { display: block; margin-top: 1px; color: var(--muted); font-size: 13px; }
 .ic.said { background: #ff9500; }
 .ic.link { background: #30a14e; }
 .ic.scan { background: #af52de; }
+.ic.priv { background: #5e5ce6; }
 .blue { color: var(--tint); }
 .red { color: var(--red); }
 .me { padding: 13px 16px; }
@@ -96,7 +109,10 @@ small { display: block; margin-top: 1px; color: var(--muted); font-size: 13px; }
 .gaps h3 { font-size: 15px; font-weight: 600; }
 .gaps li { position: relative; margin-top: 5px; padding-left: 16px; color: var(--muted); overflow-wrap: anywhere; }
 .gaps li::before { content: ""; position: absolute; left: 2px; top: .5em; width: 6px; height: 6px; border-radius: 50%; background: var(--orange); }
-.warn { color: var(--orange); }
+.warn, .foot.warn { color: var(--orange); }
+.foot.red { color: var(--red); }
+#trouble { margin-bottom: 12px; }
+#trouble .in { margin: 0; }
 #jobStatus { color: var(--muted); overflow-wrap: anywhere; }
 #role:not(:empty) + #jobStatus { margin-top: 14px; font-size: 13px; }
 .progress { height: 5px; margin-top: 14px; border-radius: 3px; background: var(--field); overflow: hidden; }

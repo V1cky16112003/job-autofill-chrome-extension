@@ -163,3 +163,29 @@ test('a form inside a hidden frame of the same site is not read', async (t) => {
   }
   assert.deepEqual(found, { ok: 1, clear: 0, dot: 0 });
 });
+
+test('the advert is read without the form, its questions or the answers shown in it', async (t) => {
+  const browser = await chromium.launch(browserOptions);
+  t.after(() => browser.close());
+  const advert = `<h1>Analyst</h1><div><p>${'We need someone who knows SQL and charts. '.repeat(20)}</p><ul><li>Three years of reporting</li></ul></div>`;
+  const questions = `<div class="field"><label id="g">Gender</label><div><div class="select__single-value">Female</div><input role="combobox" aria-labelledby="g"></div></div>
+    <fieldset><legend>Do you need sponsorship?</legend><label><input type="radio" name="v" checked> Yes, a visa</label><label><input type="radio" name="v"> No</label></fieldset>
+    <div class="field"><label for="p">Salary</label><select id="p"><option>50,000 pounds</option></select></div>
+    <div class="field"><span>Tell us why</span><textarea>Secret reason</textarea></div>`;
+  const pages = {
+    'a form below the advert': ['https://x.test/1', `${advert}<form>${questions}</form>`],
+    'the whole page in one form': ['https://x.test/2', `<form><main>${advert}<section>${questions}</section></main></form>`],
+    'no form element': ['https://x.test/3', `<main>${advert}<section>${questions}</section></main>`],
+    'a Greenhouse page': ['https://job-boards.greenhouse.io/acme/jobs/1', `${advert}<div id="application-form"><p>Your details, Alex</p>${questions}</div>`],
+  };
+  for (const [name, [address, html]] of Object.entries(pages)) {
+    const page = await browser.newPage();
+    await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: `<body>${html}<script>const inScript = 1</script></body>` }));
+    await page.goto(address);
+    await page.addScriptTag({ path: path.resolve(import.meta.dirname, '../extension/engine.js') });
+    const text = await page.evaluate(() => jobFill.jobText());
+    assert.match(text, /^Analyst\n[\s\S]*knows SQL[\s\S]*Three years of reporting/, name);
+    assert.doesNotMatch(text, /Gender|Female|sponsorship|visa|Salary|50,000|Secret|Tell us|Alex|inScript/, name);
+    await page.close();
+  }
+});

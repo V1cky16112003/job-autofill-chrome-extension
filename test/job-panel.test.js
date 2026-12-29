@@ -19,6 +19,7 @@ function fakeStorage(data) {
     data,
     get: async (key) => (key in data ? { [key]: structuredClone(data[key]) } : {}),
     set: async (values) => { Object.assign(data, structuredClone(values)); },
+    async update(key, change) { const next = change((await this.get(key))[key]); await this.set({ [key]: next }); return next; },
     remove: async (key) => { delete data[key]; },
   };
 }
@@ -61,6 +62,7 @@ test('Customise keeps the CV with its own job, and the main CV is untouched', as
   assert.equal(calls[0].headers['X-Pipeline-Token'], 't0k');
   assert.deepEqual(JSON.parse(calls[0].body), { action: 'cv', url: 'https://x.test/job/1', jobText: 'the advert' });
   const job = deps.storage.data.jobs['https://x.test/job/1'];
+  assert.doesNotMatch(JSON.stringify(deps.storage.data), /the advert/);
   assert.deepEqual({ ...job.cv, at: 0 }, { name: tailored.name, base64: tailored.base64, pages: 1, company: 'Acme', title: 'Analyst', url: 'https://x.test/job/1', at: 0 });
   assert.deepEqual(deps.storage.data.cv, MAIN);
   assert.equal(activeCv(deps.storage.data, 'https://x.test/job/1').name, tailored.name);
@@ -118,7 +120,7 @@ test('stored jobs still running resume polling; finished ones are not polled', a
   assert.ok(shown.every((v) => !/No such job|failed/i.test(v.line)), shown.map((v) => v.line).join(' / '));
   assert.equal(last().showCustomise, true);
   assert.equal(last().job.role.company, 'Acme');
-  assert.equal(deps.storage.data.jobs['https://x.test/1'].jobText, 'ad', 'kept for the CV request');
+  assert.equal(deps.storage.data.jobs['https://x.test/1'].jobText, undefined, 'the advert is not kept');
 
   // An id that stays unknown is given up on, and says so when its link is opened again.
   const lost = setup({ jobs: { 'https://x.test/2': { id: 'a2', action: 'analyse', url: 'https://x.test/2' } } }, unknown);
@@ -183,7 +185,7 @@ test('the token is not inside the stored profile', async () => {
   const input = html.match(/<input id="token"[^>]*>/)?.[0];
   assert.ok(input, 'there is a token field');
   assert.doesNotMatch(input, /\b(name|form)=/);
-  assert.ok(!html.match(/<form id="profile">[\s\S]*?<\/form>/)[0].includes(input));
+  assert.ok(!html.match(/<form id="profile"[^>]*>[\s\S]*?<\/form>/)[0].includes(input));
 });
 
 test('Fill uploads the tailored CV when there is one', async (t) => {
