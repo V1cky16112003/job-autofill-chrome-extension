@@ -1,4 +1,4 @@
-// The one place Claude is started. Adverts are written by strangers, so Claude runs fenced: it has no shell,
+// The one place Claude is started. Adverts are written by strangers, so by default Claude runs fenced: it has no shell,
 // no web fetch, no connectors, and none of the user's plugins, hooks or skills. See test/fence.live.mjs.
 import { spawn, spawnSync } from 'node:child_process';
 
@@ -13,9 +13,15 @@ const PRIVATE = [
   'data/references.md', 'data/contacts.tsv', 'data/Connections.csv', 'data/reply-candidates.json', 'data/reply-proposals/**', 'interview-prep/sessions/**', // other people
 ];
 
+// "plainCareerOps" in config.json: the user's own career-ops, run as they do by hand, with their settings and every tool.
+// Claude Code judges the risky steps itself. Their choice, for the two buttons only.
+const plainArgs = (config, prompt) => ['-p', prompt, '--model', 'sonnet', '--effort', 'low', '--permission-mode', 'auto',
+  '--no-session-persistence', '--output-format', 'json', '--add-dir', config.dataDir];
+
 // `writeDir` is the only folder Claude may write in. Without it Claude can only read, and gets no web search either.
-// `schema` is the JSON its answer must match.
-export function claudeArgs(config, prompt, { writeDir, schema } = {}) {
+// `readDir` is one more folder it may read. `schema` is the JSON its answer must match.
+export function claudeArgs(config, prompt, { writeDir, readDir, schema, plain } = {}) {
+  if (plain) return plainArgs(config, prompt);
   const roots = [config.careerOpsDir, config.dataDir];
   // In a rule these characters are a pattern, so the rule would miss the folder it names.
   const odd = [...roots, ...(writeDir ? [writeDir] : [])].find((dir) => /[*?[\]{}!]/.test(dir));
@@ -35,7 +41,7 @@ export function claudeArgs(config, prompt, { writeDir, schema } = {}) {
     // The transcript would keep a copy of the CV.
     '--no-session-persistence',
     '--output-format', 'json', ...(schema ? ['--json-schema', JSON.stringify(schema)] : []),
-    '--add-dir', config.dataDir, ...(writeDir ? [writeDir] : [])];
+    '--add-dir', config.dataDir, ...(writeDir ? [writeDir] : []), ...(readDir ? [readDir] : [])];
 }
 
 const running = new Set();
@@ -53,10 +59,15 @@ export function killClaude() {
   for (const child of running) killTree(child);
 }
 
+/** Jobs run under the user's Claude Code sign-in. An API key kept for the drafts would silently be billed instead. */
+export function claudeEnv({ ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, ...env } = process.env) {
+  return env;
+}
+
 export function runClaude(config, prompt, options = {}, timeoutMs = 20 * 60_000) {
   return new Promise((resolve, reject) => {
     const child = spawn(config.claude, claudeArgs(config, prompt, options),
-      { cwd: config.careerOpsDir, shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+      { cwd: config.careerOpsDir, env: claudeEnv(), shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
     running.add(child);
     let out = '';
     let err = '';

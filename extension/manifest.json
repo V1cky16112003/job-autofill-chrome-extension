@@ -12,7 +12,7 @@
     "https://jobs.ashbyhq.com/*",
     "https://*.myworkdayjobs.com/*"
   ],
-  "optional_host_permissions": ["https://*/*", "http://127.0.0.1:8787/*", "http://127.0.0.1:5678/*"],
+  "optional_host_permissions": ["https://*/*", "http://127.0.0.1:8787/*"],
   "background": { "service_worker": "background.js" },
   "side_panel": { "default_path": "panel.html" },
   "action": { "default_title": "Open Job Autofill" }

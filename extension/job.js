@@ -1,10 +1,10 @@
 // The Analyse job and Customise CV buttons. No DOM here; fetch and storage are passed in.
-const BASE = 'http://127.0.0.1:5678/webhook';
+export const SERVER = 'http://127.0.0.1:8787'; // server/server.js
 export const CUT_OFF = 3.5; // the same cut-off as pipeline/job.mjs
-const MAX_MISSES = 12; // a minute of polls with no answer, or an id n8n does not know yet
-const MAX_QUEUED = 720; // an hour waiting to start: n8n never ran it
+const MAX_MISSES = 12; // a minute of polls with no answer
+const MAX_QUEUED = 720; // an hour waiting to start
 const MIN_ADVERT = 200; // the same minimum as pipeline/job.mjs
-const MAX_TEXT = 30000;
+const MAX_TEXT = 30000; // the same limit as server/server.js
 const STATES = ['queued', 'running', 'done', 'failed'];
 
 // URL.canParse needs Chrome 120; the manifest allows 117.
@@ -93,26 +93,39 @@ export function view(status, job = {}) {
   };
 }
 
+export const NOT_RUNNING = 'The server is not running on this computer. Start it with "npm start".';
+
 // `final` marks a failure that polling again cannot fix.
 export const final = (message) => Object.assign(new Error(message), { final: true });
 
+const bytes = (text) => new TextEncoder().encode(text);
+const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+/** Asks the server on this computer. Another user of it could be listening there instead, so nothing personal is sent,
+ *  not even the token, before the server has proved that it knows the token. */
+export async function send(fetch, token, path, body) {
+  const ask = (...args) => fetch(...args).catch((e) => { throw e.final ? e : new Error(NOT_RUNNING); });
+  const nonce = hex(crypto.getRandomValues(new Uint8Array(32)));
+  const hello = await ask(`${SERVER}/hello?nonce=${nonce}`);
+  const proof = hello.ok && (await hello.json().catch(() => null))?.proof;
+  if (!proof) throw final('An older copy of the server, or another program, answers on this computer. Close it, then run "npm start".');
+  const key = await crypto.subtle.importKey('raw', bytes(token), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  if (proof !== hex(await crypto.subtle.sign('HMAC', key, bytes(nonce)))) throw final('Wrong token. Paste it again under "Connection". If that does not help, run "npm run doctor".');
+  return ask(`${SERVER}/${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'X-Pipeline-Token': token, ...(body && { 'Content-Type': 'application/json' }) },
+    ...(body && { body: JSON.stringify(body) }),
+  });
+}
+
 async function request({ fetch, storage }, path, body) {
   const { n8nToken } = await storage.get('n8nToken');
-  if (!n8nToken) throw final('Paste your n8n token under "n8n connection" first.');
-  let res;
-  try {
-    res = await fetch(`${BASE}/${path}`, {
-      method: body ? 'POST' : 'GET',
-      headers: { 'X-Pipeline-Token': n8nToken, ...(body && { 'Content-Type': 'application/json' }) },
-      ...(body && { body: JSON.stringify(body) }),
-    });
-  } catch (e) {
-    if (e.final) throw e;
-    throw new Error('Start n8n: it is not answering on this computer.');
-  }
-  if (res.status === 401 || res.status === 403) throw final('Wrong n8n token. Paste it again under "n8n connection".');
-  if (!res.ok) throw new Error(`n8n replied ${res.status}. Is the webhooks workflow active?`);
-  return res.json().catch(() => { throw new Error('n8n sent an unreadable reply.'); });
+  if (!n8nToken) throw final('Paste your token under "Connection" first.');
+  const res = await send(fetch, n8nToken, path, body);
+  const reply = await res.json().catch(() => { if (res.ok) throw new Error('The server sent an unreadable reply.'); });
+  // Asking again cannot fix a refusal (a wrong token, or not set up); a fault may pass.
+  if (!res.ok) throw (res.status < 500 ? final : Error)(reply?.error ?? `The server replied ${res.status}.`);
+  return reply;
 }
 
 async function watch(deps, job, show) {
@@ -141,17 +154,17 @@ async function watch(deps, job, show) {
       continue;
     }
     if (!STATES.includes(status?.state)) {
-      if (++misses >= MAX_MISSES) return report({ state: 'failed', message: 'n8n sent a reply with no job state.' });
+      if (++misses >= MAX_MISSES) return report({ state: 'failed', message: 'The server sent a reply with no job state.' });
       report({ state: 'queued' });
       continue;
     }
     // A newer job for this link, from this or another window, took over.
     const { jobs } = await storage.get('jobs');
     if (jobs?.[job.url] && jobs[job.url].id !== job.id) return;
-    // Right after the POST, n8n may not have the id yet.
+    // Its files may be gone, or are only being written.
     const unknown = status.state === 'failed' && status.message === 'No such job.';
     if (unknown ? ++misses >= MAX_MISSES : status.state === 'queued' && ++queued >= MAX_QUEUED) {
-      return finish({ state: 'failed', message: unknown ? 'n8n does not know this job. Press the button again.' : 'It never started. Check n8n, then press the button again.' });
+      return finish({ state: 'failed', message: unknown ? 'The server does not know this job. Press the button again.' : 'It never started. Start the server again, then press the button.' });
     }
     if (unknown) {
       report({ state: 'queued' });
@@ -173,7 +186,7 @@ export async function submit(deps, start, show) {
   let job = start;
   try {
     const { id } = await request(deps, 'job', { action, url, jobText });
-    if (!id) throw new Error('n8n sent no job id.');
+    if (!id) throw new Error('The server sent no job id.');
     // A CV made earlier for this link stays with it.
     job = await updateJob(deps.storage, url, (j) => ({ ...j, ...start, id, last: undefined }));
     await watch(deps, job, show);
@@ -219,17 +232,18 @@ export async function customiseJob(deps, page, show, pasted = '') {
 // Stops whatever Analyse or Customise CV is queued or running; its poll then reads "Stopped."
 export const stopJobs = (deps) => request(deps, 'job', { action: 'stop' });
 
-// Whether the daily scan is on. With `on`, switches it first and waits until the pipeline has saved it.
+// The daily scan: {on, seen}, where `seen` is when its runner (n8n) last asked for it, or null if none ever did.
+// With `on`, switches it first and waits until the pipeline has saved it.
 export async function dailyScan(deps, on) {
   const { wait = () => new Promise((ok) => setTimeout(ok, 1000)) } = deps;
   if (on !== undefined) await request(deps, 'job', { action: on ? 'daily-on' : 'daily-off' });
   for (let tries = 0; tries < 20; tries++) {
-    const { daily } = await request(deps, 'job-status?id=daily');
+    const { daily, seen = null } = await request(deps, 'job-status?id=daily');
     if (typeof daily !== 'boolean') throw new Error('Update the pipeline on this computer to use this switch.');
-    if (on === undefined || daily === on) return daily;
+    if (on === undefined || daily === on) return { on: daily, seen };
     await wait();
   }
-  throw new Error('n8n did not save the change. Try again.');
+  throw new Error('The change was not saved. Try again.');
 }
 
 // What a tab shows for its link: the stored job, or null for a fresh card. A job still running shows as running.

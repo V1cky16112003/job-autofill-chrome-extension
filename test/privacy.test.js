@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { agree, fakePermissions, firstRun, launch, PASSPHRASE, read, relaunch, save } from './browser.mjs';
+import { agree, fakePermissions, firstRun, hello, launch, PASSPHRASE, read, relaunch, save } from './browser.mjs';
 
 const shots = process.env.PANEL_SHOTS;
 const url = 'https://jobs.lever.co/northwind-secret/1';
@@ -34,7 +34,7 @@ async function openPanel(session, { answer = true, reply } = {}) {
   await session.ctx.route(/^http:\/\/127\.0\.0\.1/, (route) => {
     const r = route.request();
     sent.push({ url: r.url(), body: r.postDataJSON() });
-    return route.fulfill({ json: reply?.(r) ?? { state: 'done', daily: false } });
+    return route.fulfill({ json: hello(r.url(), DATA.n8nToken) ?? reply?.(r) ?? { state: 'done', daily: false } });
   });
   await session.ctx.route(/^https:/, (route) => route.fulfill({ contentType: 'text/html', body: `<title>Analyst</title><form>
     <label for="b">Email</label><input id="b" type="email"><label for="c">What is your favourite chart?</label><input id="c"></form><p>${'An advert about charts. '.repeat(20)}</p>` }));
@@ -138,7 +138,7 @@ test('an older install is encrypted, keeps every value and has to agree first', 
   const now = JSON.stringify(await stored(panel));
   assert.deepEqual(SECRETS.filter((word) => now.includes(word)), []);
   assert.equal(await panel.isHidden('#trouble'), true);
-  assert.match(await panel.textContent('#dailyNote'), /it still runs in n8n/, 'never shown as off');
+  assert.match(await panel.textContent('#dailyNote'), /it still runs/, 'never shown as off');
   // The old "Draft with Claude" tick does not count as agreement.
   assert.equal(await panel.isChecked('#allow-drafts'), false);
   assert.deepEqual(sent, []);
@@ -147,10 +147,11 @@ test('an older install is encrypted, keeps every value and has to agree first', 
 test('nothing goes to this computer before Allow, and "Not now" is respected', async (t) => {
   const session = await launch();
   t.after(() => session.ctx.close());
-  const { panel, sent } = await openPanel(session, { reply: (r) => (r.url().includes(':8787') ? { answers: [{ id: '0', values: ['Bar'] }] } : r.method() === 'POST' ? { id: 'j1' } : r.url().includes('daily') ? { daily: false } : { state: 'running' }) });
+  const { panel, sent } = await openPanel(session, { reply: (r) => (r.url().endsWith('/answers') ? { answers: [{ id: '0', values: ['Bar'] }] } : r.method() === 'POST' ? { id: 'j1' } : r.url().includes('daily') ? { daily: false } : { state: 'running' }) });
   await firstRun(panel);
   await save(panel, { profile: DATA.profile, cv: DATA.cv, n8nToken: DATA.n8nToken });
   await panel.reload();
+  await panel.waitForSelector('body:not(.gated)'); // a click before that is lost
   const job = await session.ctx.newPage();
   await job.goto(url);
   await job.bringToFront();
@@ -192,13 +193,13 @@ test('nothing goes to this computer before Allow, and "Not now" is respected', a
   assert.equal(await panel.isChecked('#allow-jobs'), false);
   assert.deepEqual(sent, []);
 
-  // Allowed: one question for the page and n8n together, then the job runs.
+  // Allowed: one question for the page and this computer together, then the job runs.
   await panel.evaluate(() => { delete localStorage.refuse; asked.length = 0; });
   await press(panel, '#ask-jobs .main');
   await panel.waitForSelector('#stop:visible');
-  assert.deepEqual(await panel.evaluate(() => asked), [['http://127.0.0.1:5678/*', 'https://jobs.lever.co/*']]);
+  assert.deepEqual(await panel.evaluate(() => asked), [['http://127.0.0.1:8787/*', 'https://jobs.lever.co/*']]);
   assert.equal(sent.filter((r) => r.body?.action === 'analyse').length, 1);
-  assert.equal(sent.filter((r) => r.url.includes(':8787')).length, 0, 'the drafts are a separate choice');
+  assert.equal(sent.filter((r) => r.url.endsWith('/answers')).length, 0, 'the drafts are a separate choice');
 
   // Permission taken away in Chrome's settings: a clear message, and no request.
   await panel.evaluate(() => { localStorage.given = '[]'; });
@@ -215,7 +216,7 @@ test('turning a feature off stops it and gives its access back', async (t) => {
   let daily = true;
   const { panel, sent } = await openPanel(session, { reply: (r) => {
     if (r.method() === 'POST') { if (r.postDataJSON().action === 'daily-off') daily = false; return { id: 'x' }; }
-    return { state: 'done', daily };
+    return { state: 'done', daily, seen: Date.now() };
   } });
   await firstRun(panel);
   await save(panel, { profile: DATA.profile, n8nToken: DATA.n8nToken });
@@ -228,10 +229,13 @@ test('turning a feature off stops it and gives its access back', async (t) => {
   await press(panel, '#allow-jobs');
   await panel.waitForFunction(() => /daily scan is off too/.test(document.getElementById('privacyNote').textContent));
   assert.deepEqual(sent.filter((r) => r.body).map((r) => r.body.action), ['stop', 'daily-off']);
-  await panel.waitForFunction(() => localStorage.given === '["http://127.0.0.1:8787/*"]');
+  await panel.waitForTimeout(300);
+  assert.equal(await panel.evaluate(() => localStorage.given), '["http://127.0.0.1:8787/*"]', 'drafts still need it');
   assert.equal(await panel.isChecked('#allow-jobs'), false);
   assert.equal(await panel.isChecked('#allow-drafts'), true);
   assert.equal(await panel.textContent('#dailyNote'), 'Asks you first');
+  await press(panel, '#allow-drafts');
+  await panel.waitForFunction(() => localStorage.given === '[]');
   // On again: it asks again.
   await press(panel, '#allow-jobs');
   await panel.waitForSelector('#ask-jobs.open');
@@ -367,7 +371,7 @@ test('a Fill keeps to the tab it began on', async (t) => {
   t.after(() => session.ctx.close());
   const { panel } = await openPanel(session);
   let answer;
-  await session.ctx.route('http://127.0.0.1:8787/**', async (route) => {
+  await session.ctx.route('http://127.0.0.1:8787/answers', async (route) => {
     await new Promise((ok) => { answer = ok; });
     await route.fulfill({ json: { answers: [{ id: '0', values: ['For the first employer'] }] } });
   });

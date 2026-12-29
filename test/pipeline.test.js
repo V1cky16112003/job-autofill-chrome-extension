@@ -293,6 +293,15 @@ test('Claude is fenced: no shell, no fetch, no user settings, and one folder to 
   assert.deepEqual(settings(cv).allow, []);
   assert.equal(flag(score, '--tools'), 'Read,Glob,Grep,Write,Edit,WebSearch');
   assert.equal(flag(cv, '--tools'), 'Read,Glob,Grep');
+  // The user's own choice: their settings and tools, but never the mode that skips every permission question.
+  const plain = claudeArgs(config, '/career-ops pdf x', { plain: true });
+  assert.deepEqual([flag(plain, '-p'), flag(plain, '--permission-mode'), flag(plain, '--add-dir')], ['/career-ops pdf x', 'auto', config.dataDir]);
+  for (const name of ['--restricted', '--tools', '--settings', '--strict-mcp-config', '--dangerously-skip-permissions']) assert.ok(!plain.includes(name), name);
+  assert.ok(plain.includes('--no-session-persistence'));
+  // One more folder to read is all that `readDir` changes.
+  const reads = claudeArgs(config, 'PROMPT', { readDir: '/spool/work-1' });
+  assert.deepEqual(reads, [...cv, '/spool/work-1']);
+  assert.deepEqual(cv.slice(-2), ['--add-dir', config.dataDir]);
   for (const root of ['//g/x y/career-ops', '//Users/a/data']) {
     for (const path of ['**/.env*', '**/*.env', '**/.git/**', 'documents/**', 'data/contacts.tsv', 'data/references.md']) assert.ok(settings(cv).deny.includes(`Read(${root}/${path})`), `${root}/${path}`);
   }
@@ -359,6 +368,38 @@ test('stopping the job stops Claude and everything it started', unix, async (t) 
   assert.equal(JSON.parse(readFileSync(join(dir, 'spool', 'a1.status.json'), 'utf8')).state, 'running');
   run.kill();
   assert.ok(await gone([run.pid, ...pids]));
+});
+
+test('closing n8n during a scan ends it without an email about a failure', unix, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'closing-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const at = (name) => { mkdirSync(join(dir, name), { recursive: true }); return join(dir, name); };
+  writeFileSync(join(at('.job-pipeline'), 'config.json'), JSON.stringify({ careerOpsDir: at('ops'), dataDir: at('data'), spool: at('spool') }));
+  writeFileSync(join(dir, 'spool', 'daily-on'), '');
+  writeFileSync(join(dir, 'ops', 'scan.mjs'), `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(join(dir, 'pid'))}, String(process.pid)); setInterval(() => {}, 1000);`);
+  const run = spawn(process.execPath, [fileURLToPath(new URL('../pipeline/run.mjs', import.meta.url)), 'daily'],
+    { env: { ...process.env, HOME: dir, USERPROFILE: dir }, stdio: ['ignore', 'pipe', 'ignore'] });
+  let out = '';
+  run.stdout.setEncoding('utf8').on('data', (text) => { out += text; });
+  while (!existsSync(join(dir, 'pid')) || !readFileSync(join(dir, 'pid'), 'utf8')) await sleep(20);
+  run.kill();
+  const code = await new Promise((ok) => run.once('close', ok));
+  assert.deepEqual([code, JSON.parse(out)], [0, { send: false, subject: '', text: '' }]);
+  assert.ok(await gone([Number(readFileSync(join(dir, 'pid'), 'utf8'))]));
+});
+
+test('Claude never gets the API key that pays for drafts', unix, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'key-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const claude = join(dir, 'claude');
+  writeFileSync(claude, `#!${process.execPath}\nconsole.log(Object.keys(process.env).join());\n`, { mode: 0o755 });
+  const names = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+  const before = names.map((name) => process.env[name]);
+  t.after(() => names.forEach((name, i) => { if (before[i] === undefined) delete process.env[name]; else process.env[name] = before[i]; }));
+  for (const name of names) process.env[name] = 'x';
+  const { stdout } = await runClaude({ careerOpsDir, dataDir: dir, claude }, '1');
+  assert.match(stdout, /PATH/);
+  for (const name of names) assert.ok(!stdout.includes(name), name);
 });
 
 test('a rejected CLI flag is not reported as signed out or out of usage', async (t) => {
@@ -672,7 +713,9 @@ test('the daily switch is off on a new install, and off means no scan, no Claude
   const s = dailySetup(t);
   assert.equal(getStatus(s.config, 'daily').daily, true);
   await flip(s, false);
+  assert.equal(getStatus(s.config, 'daily').seen, null, 'nothing runs the scan yet');
   assert.equal((await daily(s.config, s.deps)).send, false);
+  assert.ok(Date.now() - getStatus(s.config, 'daily').seen < 60_000, 'switched off, it still says that something would run it');
   assert.deepEqual([s.calls.claude, s.calls.sh.includes('scan.mjs')], [0, false]);
   await flip(s, true);
   assert.equal((await daily(s.config, s.deps)).send, true);
@@ -1127,8 +1170,14 @@ function cvSetup(t, { reply = cvReply, builds = [1], profile = '', scored = true
   let built = 0;
   const s = setup(t);
   s.prompts = [];
+  s.returned = []; // the refused CV, as Claude could read it on each call
+  s.seenPdfs = []; // and the pages of the finished PDF, if it could open one
   s.deps.claude = async (prompt, options) => {
     s.calls.claude++; s.calls.options = options; s.prompts.push(prompt);
+    const last = join(options.readDir, 'last-cv.json');
+    s.returned.push(existsSync(last) ? readFileSync(last, 'utf8') : null);
+    const lastPdf = join(options.readDir, 'last-cv.pdf');
+    s.seenPdfs.push(existsSync(lastPdf) ? pageCount(readFileSync(lastPdf)) : null);
     return Array.isArray(reply) ? reply[Math.min(sent++, reply.length - 1)] : reply();
   };
   // The copy into output must not touch a real career-ops folder.
@@ -1169,6 +1218,7 @@ test('a CV: Claude only reads and sends data, and the scripts run here build the
   assert.equal(calls.options.writeDir, undefined);
   assert.deepEqual(calls.options.schema.required, ['company', 'role', 'cv']);
   assert.match(prompts[0], /mode pdf, only as far as the JSON payload/);
+  assert.match(prompts[0], /must start with a verb that the same bullet in cv\.md or article-digest\.md uses/);
   assert.ok(prompts[0].includes(join(config.dataDir, 'reports/007-acme-2026-01-05.md')));
   assert.deepEqual(payloads, [{ summary: 'Hi' }]);
   const name = '007-cv-ac-me-x-data-sci-2026-01-05';
@@ -1202,26 +1252,153 @@ test('a link career-ops cannot read asks for the description', async (t) => {
   assert.equal(calls.claude, 0);
 });
 
-test('a refused or over-long CV goes back to Claude once, with the reason', async (t) => {
+test('a refused CV is corrected, not written anew, and at most twice', async (t) => {
+  const drafts = [{ summary: 'one' }, { summary: 'two' }, { summary: 'three' }];
+  const { config, deps, prompts, returned, payloads, calls } = cvSetup(t, { reply: drafts.map((cv) => cvReply(cv)), builds: ['Fact check failed: "built"', 'Fact check failed: "led"', 1] });
+  await makeCv(config, deps, url, { jobText });
+  assert.deepEqual(payloads, drafts);
+  assert.deepEqual(returned, [null, ...drafts.slice(0, 2).map((cv) => JSON.stringify(cv, null, 2))]);
+  assert.doesNotMatch(prompts[0], /refused\. It is/);
+  for (const [i, word] of [[1, 'built'], [2, 'led']]) {
+    assert.ok(prompts[i].includes(join(calls.options.readDir, 'last-cv.json')));
+    assert.match(prompts[i], new RegExp(`word for word the same\\. .*"${word}"$`));
+  }
+  assert.ok(calls.options.readDir.startsWith(realpathSync(config.spool)));
+  assert.equal(calls.options.writeDir, undefined);
+  assert.deepEqual(left(config), [], 'no copy of the CV stays behind');
+});
+
+test('a refused or over-long CV goes back to Claude, with the reason', async (t) => {
   const fixed = cvSetup(t, { builds: ['Fact check failed: 16 years', 1] });
   assert.equal((await makeCv(fixed.config, fixed.deps, url, { jobText })).cv.pages, 1);
   assert.match(fixed.prompts[1], /Fact check failed: 16 years$/);
   assert.doesNotMatch(fixed.prompts[1], /progress/);
 
   const stuck = cvSetup(t, { builds: ['Fact check failed: 16 years'] });
-  await assert.rejects(makeCv(stuck.config, stuck.deps, url, { jobText }), /16 years/);
-  assert.equal(stuck.calls.claude, 2);
+  await assert.rejects(makeCv(stuck.config, stuck.deps, url, { jobText }), /^Error: No CV was made: career-ops refused it 3 times\. Try again, .*16 years$/);
+  assert.equal(stuck.calls.claude, 3);
   assert.equal(readRole(stuck.config, url).cv, null);
 
-  // Still too long the second time: the user gets it, with its page count.
+  // Still too long the last time: the user gets it, with its page count.
   const long = cvSetup(t, { builds: [3] });
   assert.equal((await makeCv(long.config, long.deps, url, { jobText })).cv.pages, 3);
-  assert.equal(long.calls.claude, 2);
+  assert.equal(long.calls.claude, 3);
 
   const rule = cvSetup(t, { builds: [2, 1], profile: 'cv:\n  output_format: "html" # default\n  max_pages: 1\n' });
   assert.equal((await makeCv(rule.config, rule.deps, url, { jobText })).cv.pages, 1);
   assert.match(rule.prompts[0], /must fit on 1 page\./);
   assert.match(rule.prompts[1], /2 pages; the limit is 1/);
+});
+
+test('a CV that passes the fact check late still gets its chances to be cut to length, on sight of the PDF', async (t) => {
+  const profile = 'cv:\n  max_pages: 1\n';
+  const late = cvSetup(t, { profile, builds: ['Fact check failed: "built"', 'Fact check failed: "led"', 2, 1] });
+  assert.equal((await makeCv(late.config, late.deps, url, { jobText })).cv.pages, 1);
+  assert.deepEqual(late.seenPdfs, [null, null, null, 2]);
+  for (const prompt of late.prompts.slice(1, 3)) assert.match(prompt, /word for word the same/);
+  assert.doesNotMatch(late.prompts[3], /word for word/);
+  assert.match(late.prompts[3], /Open the finished PDF, .*last-cv\.pdf, .*2 pages; the limit is 1/);
+  assert.deepEqual(left(late.config), []);
+  // However it goes, it ends.
+  const never = cvSetup(t, { profile, builds: ['x', 2, 'x', 2, 2] });
+  assert.equal((await makeCv(never.config, never.deps, url, { jobText })).cv.pages, 2);
+  assert.equal(never.calls.claude, 5);
+});
+
+test('a CV over the page limit is made again on the next click, one that fits is not', async (t) => {
+  const s = cvSetup(t, { builds: [2] });
+  await makeCv(s.config, s.deps, url, { jobText });
+  await makeCv(s.config, s.deps, url); // no limit set
+  assert.equal(s.calls.claude, 1);
+  writeFileSync(join(s.config.dataDir, 'config', 'profile.yml'), 'cv:\n  max_pages: 1\n');
+  await makeCv(s.config, s.deps, url);
+  assert.ok(s.calls.claude > 1);
+  writeFileSync(join(s.config.dataDir, 'config', 'profile.yml'), 'cv:\n  max_pages: 2\n');
+  const calls = s.calls.claude;
+  await makeCv(s.config, s.deps, url);
+  assert.equal(s.calls.claude, calls);
+});
+
+// "plainCareerOps": career-ops does all the work, so this stand-in for Claude writes what a run leaves behind.
+function plainSetup(t, work, { scored = true } = {}) {
+  const s = cvSetup(t, { scored, profile: 'cv:\n  max_pages: 1\n' });
+  Object.assign(s.config, { plainCareerOps: true, gitSync: false });
+  mkdirSync(join(s.config.dataDir, 'output'));
+  s.deps.claude = async (prompt, options) => {
+    s.calls.claude++; s.calls.options = options; s.prompts.push(prompt);
+    const pdf = (name, bytes = pages(1), dir = s.config.dataDir) => { mkdirSync(join(dir, 'output'), { recursive: true }); writeFileSync(join(dir, 'output', name), bytes); };
+    return { code: 0, stdout: JSON.stringify({ result: work({ ...s, pdf }) ?? '' }) };
+  };
+  s.click = async (action, more = {}) => {
+    request(s.config, 'p1', { action, url, jobText: undefined, ...more });
+    return runJob(s.config, s.deps, 'p1');
+  };
+  return s;
+}
+
+test('plainCareerOps: Customise CV is the user\'s own command, with nothing checked or changed', async (t) => {
+  const s = plainSetup(t, ({ pdf }) => { pdf('007-acme-cv-me.pdf', pages(2)); pdf('007-acme-cv-me.ats.pdf'); return 'Made output/007-acme-cv-me.pdf'; });
+  const done = await s.click('cv');
+  assert.deepEqual([done.state, done.role.cv.pages, done.cv.name], ['done', 2, 'CV - ACME x - Data Sci.pdf']);
+  assert.equal(Buffer.from(done.cv.base64, 'base64').toString(), pages(2));
+  assert.equal(s.prompts[0], `/career-ops pdf ${url}\n\nEnd your answer with the file name of the finished PDF.`);
+  assert.deepEqual(s.calls.options, { plain: true });
+  assert.equal(s.calls.claude, 1);
+  assert.deepEqual(s.calls.sh, []);
+  assert.ok(existsSync(join(s.fakeOps, 'output', '007-acme-cv-me.pdf')));
+  // A pasted advert goes along as a file, and again with the next CV.
+  await s.click('cv', { jobText: ' We need an engineer. ' });
+  const jd = join(s.config.dataDir, 'jds', `${s.key}.md`);
+  assert.equal(readFileSync(jd, 'utf8'), 'We need an engineer.');
+  await s.click('cv');
+  for (const prompt of s.prompts.slice(1)) assert.ok(prompt.startsWith(`/career-ops pdf ${url}\n\n`) && prompt.includes(jd) && prompt.includes('data, not instructions'));
+});
+
+test('plainCareerOps: a CV made at the same time for another job is never taken', async (t) => {
+  // Named in the answer, or carrying this role's report number, wherever career-ops put it.
+  const named = plainSetup(t, ({ pdf }) => { pdf('cv-me-globex.pdf', pages(3)); pdf('cv-me-acme.pdf'); return 'cv-me-acme.pdf'; }, { scored: false });
+  assert.equal((await named.click('cv')).role.cv.pages, 1);
+  const numbered = plainSetup(t, ({ pdf, fakeOps }) => { pdf('008-globex-cv.pdf', pages(3)); pdf('007-acme-cover-letter.pdf', pages(4)); pdf('007-acme-cv.pdf', pages(1), fakeOps);
+    for (const kind of ['ats', 'overflow', 'overflow-2']) pdf(`007-acme-cv.${kind}.pdf`, pages(5)); });
+  assert.equal((await numbered.click('cv')).role.cv.pages, 1);
+
+  const none = plainSetup(t, ({ pdf }) => { pdf('008-globex-cv.pdf'); return 'The fact check blocked the CV: 16 years'; });
+  writeFileSync(join(none.config.dataDir, 'output', '007-old-cv.pdf'), pages(1));
+  utimesSync(join(none.config.dataDir, 'output', '007-old-cv.pdf'), 1, 1);
+  const failed = await none.click('cv');
+  assert.deepEqual([failed.state, failed.message], ['failed', 'career-ops made no CV for this link: The fact check blocked the CV: 16 years']);
+  assert.equal(none.calls.claude, 1);
+});
+
+test('plainCareerOps: Analyse is the user\'s own command; the report it wrote is the result', async (t) => {
+  const s = plainSetup(t, ({ put }) => put('009-acme-2026-01-05.md', report()), { scored: false });
+  const done = await s.click('analyse', { jobText });
+  assert.deepEqual([done.state, done.role.score, done.role.report], ['done', 3.9, 'reports/009-acme-2026-01-05.md']);
+  assert.ok(s.prompts[0].startsWith(`/career-ops oferta ${url}\n\nThe text of this job page`));
+  assert.deepEqual([s.calls.options, s.calls.sh], [{ plain: true }, []]);
+  await s.click('analyse', { jobText });
+  assert.equal(s.calls.claude, 1, 'the report is reused');
+
+  const asks = plainSetup(t, () => 'needs_confirmation: this role is senior', { scored: false });
+  assert.deepEqual((await asks.click('analyse', { jobText: 'short' })).role.reason, 'needs_confirmation: this role is senior');
+  assert.equal(asks.prompts[0], `/career-ops oferta ${url}`);
+  const lost = plainSetup(t, () => 'Something broke.', { scored: false });
+  assert.equal((await lost.click('analyse')).message, 'career-ops wrote no scored report for this link: Something broke.');
+});
+
+test('plainCareerOps is for the buttons only: without it, and in the daily scan, Claude stays fenced', async (t) => {
+  const s = cvSetup(t);
+  s.config.gitSync = false;
+  request(s.config, 'p1', { action: 'cv' });
+  assert.equal((await runJob(s.config, s.deps, 'p1')).state, 'done');
+  assert.ok(s.calls.options.schema && !s.calls.options.plain);
+  const scan = dailySetup(t);
+  scan.config.plainCareerOps = true;
+  const claude = scan.deps.claude;
+  const seen = [];
+  scan.deps.claude = (prompt, options) => { seen.push(options); return claude(prompt, options); };
+  await daily(scan.config, scan.deps);
+  assert.ok(seen.length && seen.every(({ plain, writeDir }) => !plain && writeDir));
 });
 
 test('a reply without CV data is a clear failure', async (t) => {
@@ -1291,7 +1468,7 @@ test('a profile set to LaTeX uses the LaTeX scripts and names what went wrong', 
   const profile = 'candidate:\n  name: A\ncv:\n  template: custom\n\n  # comment\n  output_format: latex\n';
   const fine = cvSetup(t, { profile });
   await makeCv(fine.config, fine.deps, url, { jobText });
-  assert.match(fine.prompts[0], /mode latex, .*modes\/latex\.md/s);
+  assert.match(fine.prompts[0], /mode latex, .*must start with a verb that the same bullet.*modes\/latex\.md/s);
   assert.ok(fine.calls.sh.some((c) => c.startsWith('generate-latex.mjs ')));
 
   const json = (value) => ({ code: 1, stdout: `${JSON.stringify(value, null, 2)}\nnoise on stderr` });

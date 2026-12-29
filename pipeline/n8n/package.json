@@ -1,0 +1,7 @@
+{
+  "name": "job-autofill-daily-scan",
+  "private": true,
+  "description": "n8n for the optional daily scan. Setup copies this to ~/.job-pipeline/n8n and runs npm ci.",
+  "engines": { "node": "24.x" },
+  "dependencies": { "n8n": "2.50.20" }
+}

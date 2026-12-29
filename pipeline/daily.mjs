@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { analyse, ClaudeUnavailable, CUT_OFF, dailyOn, dataRepo, localDate, readPosting, replaceFile, tidy, withLock } from './job.mjs';
+import { analyse, ClaudeUnavailable, CUT_OFF, dailyOn, dataRepo, localDate, markSeen, readPosting, replaceFile, tidy, withLock } from './job.mjs';
 import { keyFor, readRole, writeRole } from './roles.mjs';
 
 const LIMIT = 10;
@@ -261,9 +261,10 @@ function errorEmail(config, deps, err) {
 }
 
 export async function daily(config, deps) {
-  if (!dailyOn(config)) return SKIP;
   try {
     mkdirSync(config.spool, { recursive: true });
+    markSeen(config);
+    if (!dailyOn(config)) return SKIP;
     tidy(config);
     return await withLock(config, {}, (lock) => (inFlight(config, deps) ? SKIP : run(config, deps, lock)));
   } catch (err) {

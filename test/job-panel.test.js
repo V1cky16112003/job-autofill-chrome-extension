@@ -1,11 +1,11 @@
-// The job buttons' logic, with a fake n8n and fake storage. The side panel itself is not driven.
+// The job buttons' logic, with a fake server and fake storage. The side panel itself is not driven.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { browserOptions } from './browser.mjs';
-import { activeCv, analyseJob, customiseJob, cvNote, dailyScan, linkedInAdvert, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv, view } from '../extension/job.js';
+import { browserOptions, hello } from './browser.mjs';
+import { activeCv, analyseJob, customiseJob, cvNote, dailyScan, linkedInAdvert, resume, saveToken, send, shownFor, stopJobs, submit, useCustomCv, useMainCv, view } from '../extension/job.js';
 
 const MAIN = { name: 'main.pdf', base64: 'bWFpbg==' };
 const role = (over) => ({ status: 'scored', company: 'Acme', title: 'Analyst', score: 4.2, verdict: 'Good fit', gaps: ['dbt'], reason: '', ...over });
@@ -24,7 +24,8 @@ function fakeStorage(data) {
   };
 }
 
-// Each reply is a status body, a number (HTTP error) or an Error (thrown, like n8n not running).
+const REFUSALS = { 401: 'Wrong token. Paste it again under "Connection".', 409: 'Not set up. Run "npm run setup".', 500: 'Disk full.' };
+// Each reply is a status body, a number (HTTP error) or an Error (thrown, like the server not running).
 function setup(data, ...replies) {
   const calls = [];
   const shown = [];
@@ -32,12 +33,13 @@ function setup(data, ...replies) {
     storage: fakeStorage({ n8nToken: 't0k', ...data }),
     wait: async () => {},
     fetch: async (url, init) => {
+      const proof = hello(url);
+      if (proof) return { ok: true, status: 200, json: async () => proof };
       calls.push({ url, ...init });
       assert.ok(calls.length < 100, 'polling never stopped');
       const reply = replies.length > 1 ? replies.shift() : replies[0];
       if (reply instanceof Error) throw reply;
-      // n8n's refusals are not JSON.
-      if (typeof reply === 'number') return { ok: false, status: reply, json: async () => { throw new SyntaxError('not JSON'); } };
+      if (typeof reply === 'number') return { ok: false, status: reply, json: async () => ({ error: REFUSALS[reply] }) };
       return { ok: true, status: 200, json: async () => structuredClone(reply) };
     },
   };
@@ -57,7 +59,7 @@ test('Customise shows for any role, scored, skipped or not analysed', () => {
 test('Customise keeps the CV with its own job, and the main CV is untouched', async () => {
   const { deps, calls, show, last } = setup({ cv: MAIN }, { id: 'c1' }, done({ id: 'c1', cv: tailored }));
   await submit(deps, { action: 'cv', url: 'https://x.test/job/1', jobText: 'the advert', label: 'Tab', role: role() }, show);
-  assert.equal(calls[0].url, 'http://127.0.0.1:5678/webhook/job');
+  assert.equal(calls[0].url, 'http://127.0.0.1:8787/job');
   assert.equal(calls[0].method, 'POST');
   assert.equal(calls[0].headers['X-Pipeline-Token'], 't0k');
   assert.deepEqual(JSON.parse(calls[0].body), { action: 'cv', url: 'https://x.test/job/1', jobText: 'the advert' });
@@ -116,7 +118,7 @@ test('stored jobs still running resume polling; finished ones are not polled', a
     unknown, new TypeError('fetch failed'), { id: 'a1', state: 'running', role: null, message: '', cv: null }, done());
   await resume(deps, show);
   assert.equal(calls.length, 4);
-  assert.ok(calls.every((c) => c.url === 'http://127.0.0.1:5678/webhook/job-status?id=a1'));
+  assert.ok(calls.every((c) => c.url === 'http://127.0.0.1:8787/job-status?id=a1'));
   assert.ok(shown.every((v) => !/No such job|failed/i.test(v.line)), shown.map((v) => v.line).join(' / '));
   assert.equal(last().showCustomise, true);
   assert.equal(last().job.role.company, 'Acme');
@@ -147,31 +149,51 @@ test('a two-page CV shows the warning', () => {
   assert.equal(view(done({ cv: tailored })).warning, '');
 });
 
-test('n8n not running says "Start n8n"; a wrong token says so', async () => {
+test('another program on the port gets neither the token nor anything else', async () => {
+  const proofs = [];
+  const squatter = (answer) => async (address, init) => {
+    assert.match(address, /^http:\/\/127\.0\.0\.1:8787\/hello\?nonce=[0-9a-f]{64}$/, 'only this question is asked');
+    assert.equal(init, undefined, 'without the token');
+    proofs.push(hello(address));
+    return answer(address);
+  };
+  const ok = (body) => new Response(JSON.stringify(body));
+  const answers = [[/another program/, () => new Response('<html>')], [/another program/, () => new Response('{}', { status: 401 })], [/another program/, () => ok(null)],
+    [/Wrong token/, (address) => ok(hello(address, 'guess'))], [/Wrong token/, () => ok(proofs[0])]]; // the last one heard an earlier answer
+  for (const [why, answer] of answers) {
+    await assert.rejects(send(squatter(answer), 't0k', 'answers', { cv: 'secret' }), (err) => why.test(err.message) && err.final);
+  }
+});
+
+test('a server that is not running says how to start it; a refusal says why', async () => {
   const request = { action: 'analyse', url: 'https://x.test/1', jobText: 'ad', label: 'Tab' };
   const down = setup({}, new TypeError('fetch failed'));
   await submit(down.deps, request, down.show);
-  assert.match(down.last().line, /^Tab: Start n8n/);
+  assert.match(down.last().line, /^Tab: The server is not running.*npm start/);
   assert.equal(down.last().busy, false);
 
-  for (const code of [401, 403]) {
-    const wrong = setup({}, code);
-    await submit(wrong.deps, request, wrong.show);
-    assert.match(wrong.last().line, /Wrong n8n token/);
-    assert.equal(wrong.calls.length, 1);
+  for (const [code, why] of [[401, /Wrong token/], [409, /npm run setup/]]) {
+    const wrong = setup({ jobs: { [request.url]: { id: 'a1', ...request } } }, code);
+    await resume(wrong.deps, wrong.show);
+    assert.match(wrong.last().line, why);
+    assert.equal(wrong.calls.length, 1, 'asking again cannot help');
   }
+  const passing = setup({ jobs: { [request.url]: { id: 'a1', ...request } } }, 500, done());
+  await resume(passing.deps, passing.show);
+  assert.match(passing.shown.at(-2).line, /Disk full/);
+  assert.match(passing.last().line, /Analysed/);
 
-  // n8n stopping during a job keeps the job, so reopening the panel picks it up.
+  // The server stopping during a job keeps the job, so reopening the panel picks it up.
   const stopped = setup({ jobs: { [request.url]: { id: 'a1', ...request } } }, new TypeError('fetch failed'));
   await resume(stopped.deps, stopped.show);
-  assert.match(stopped.last().line, /Start n8n/);
+  assert.match(stopped.last().line, /not running/);
   assert.equal(stopped.last().busy, false);
   assert.equal(stopped.deps.storage.data.jobs[request.url].id, 'a1');
 assert.equal(stopped.deps.storage.data.jobs[request.url].last, undefined, 'still unfinished, so it is polled again');
 
   const none = setup({ n8nToken: '' }, done());
   await submit(none.deps, request, none.show);
-  assert.match(none.last().line, /Paste your n8n token/);
+  assert.match(none.last().line, /Paste your token/);
   assert.equal(none.calls.length, 0);
 });
 
@@ -303,20 +325,20 @@ test('Stop posts a stop request with the token', async () => {
   const { deps, calls } = setup({}, { id: 's1' });
   await stopJobs(deps);
   assert.deepEqual([calls[0].url, calls[0].method, calls[0].headers['X-Pipeline-Token'], JSON.parse(calls[0].body)],
-    ['http://127.0.0.1:5678/webhook/job', 'POST', 't0k', { action: 'stop' }]);
+    ['http://127.0.0.1:8787/job', 'POST', 't0k', { action: 'stop' }]);
 });
 
 test('the daily switch reads its state, and a change waits until it is saved', async () => {
-  const read = setup({}, { state: 'done', daily: true });
-  assert.equal(await dailyScan(read.deps), true);
-  assert.deepEqual(read.calls.map((c) => [c.method, c.url]), [['GET', 'http://127.0.0.1:5678/webhook/job-status?id=daily']]);
+  const read = setup({}, { state: 'done', daily: true, seen: 5 });
+  assert.deepEqual(await dailyScan(read.deps), { on: true, seen: 5 });
+  assert.deepEqual(read.calls.map((c) => [c.method, c.url]), [['GET', 'http://127.0.0.1:8787/job-status?id=daily']]);
 
   const off = setup({}, { id: 'd1' }, { daily: true }, { daily: false });
-  assert.equal(await dailyScan(off.deps, false), false);
+  assert.deepEqual(await dailyScan(off.deps, false), { on: false, seen: null });
   assert.deepEqual(JSON.parse(off.calls[0].body), { action: 'daily-off' });
   assert.equal(off.calls.length, 3);
 
-  await assert.rejects(dailyScan(setup({}, { id: 'd1' }, { daily: true }).deps, false), /did not save/);
+  await assert.rejects(dailyScan(setup({}, { id: 'd1' }, { daily: true }).deps, false), /not saved/);
   await assert.rejects(dailyScan(setup({}, { state: 'failed', message: 'No such job.' }).deps), /Update the pipeline/);
 });
 

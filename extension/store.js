@@ -3,7 +3,7 @@
 // chrome.storage.session, which Chrome keeps in memory. No DOM here, so it can be tested in Node.
 const ROUNDS = 600_000; // OWASP's figure for PBKDF2-HMAC-SHA256
 export const MIN_PASSPHRASE = 12;
-export const NAMES = { profile: 'profile', cv: 'CV', saved: 'saved answers', jobs: 'job results', n8nToken: 'n8n token' };
+export const NAMES = { profile: 'profile', cv: 'CV', saved: 'saved answers', jobs: 'job results', n8nToken: 'connection token' };
 
 const toText = (bytes) => {
   let text = '';
