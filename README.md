@@ -27,9 +27,9 @@ Open questions can be drafted by Claude through a small backend on your computer
     npm install
     go install github.com/anthropics/anthropic-cli/v2/cmd/ant@latest   # once
     ant auth login      # or set ANTHROPIC_API_KEY
-    npm run server
+    npm start
 
-The first start makes a token in `~/.job-pipeline/token`. Paste it once under **n8n connection**. If you already have a token there for n8n, put that one in the file instead. Then press **Draft open questions with Claude** after a Fill, or turn it on under **Privacy**. Chrome asks you to allow `127.0.0.1`, which is this computer. API use is billed to your Claude Console account.
+The first start makes a token in `~/.job-pipeline/token`. Paste it once in the panel, under **Settings**, **Connection**. Then press **Draft open questions with Claude** after a Fill, or turn it on under **Privacy**. Chrome asks you to allow `127.0.0.1`, which is this computer. API use is billed to your Claude Console account.
 
 A draft request holds the open questions, your work history, education, skills, links and CV, and the text of the page outside the form, which is usually the advert. Your address and phone number are sent only if your CV has them.
 
@@ -37,27 +37,39 @@ A draft request holds the open questions, your work history, education, skills, 
 
 **Analyse job** reads the advert on the open page and scores it with career-ops. At 3.5 or higher, **Customise CV** makes a CV for that role. **Fill this page** then uses it until you press **Use my original CV**. Save that one under **My original CV**; Fill uses it for every job without a customised CV.
 
-Both buttons need n8n running on this computer with the webhooks workflow active. Paste the workflow's token once under **n8n connection**. The first press shows what is sent and asks you to allow it, and Chrome asks to allow `127.0.0.1`, which is this computer. The advert, your CV and your career-ops profile go to Claude under your own Claude Code account.
+You need [Node 24](https://nodejs.org), [Git](https://git-scm.com) and [Claude Code](https://code.claude.com/docs/en/setup), signed in. Then:
+
+    npm install
+    npm run setup
+    npm start
+
+Setup says what it will download and waits for your yes. Keep the `npm start` window open while you use the buttons. `npm run doctor` says what works and how to fix what does not. Its output holds no personal details, so you can paste it into an issue. More in [pipeline/SETUP.md](pipeline/SETUP.md).
+
+The first press shows what is sent and asks you to allow it, and Chrome asks to allow `127.0.0.1`, which is this computer. The advert, your CV and your career-ops profile go to Claude under your own Claude Code account.
 
 An advert is written by a stranger, so Claude works behind a fence: no shell, no web page fetching, no plugins or connectors, and no access to keys, `.git`, your `documents/` folder or your contacts. For a score it can search the web and write in one temporary folder; for a CV it can only read. The scripts that save the report and build the PDF are run by this app, not by Claude. This lowers the risk of a hostile advert. It does not remove it: a CV keeps only links that are in your own files, but Claude can still read your career-ops files, and a web search for a score is sent to a search engine.
 
 Job files in `~/.job-pipeline/spool` are deleted once they are 7 days old, the next time a job or a daily scan runs. The reports, CVs, adverts (`jds/`) and job records (`pipeline-state/`) in your career-ops data folder stay until you delete them.
 
-**Daily job scan** under Settings turns the once-a-day scan and its email on or off. It is off until you turn it on, because each scored job uses your Claude plan. n8n must be running to change it. The choice is kept on this computer. Switching off lets a scan or score already in progress finish, then stops. Switching on takes effect at the next hourly check, or when n8n next starts.
+### Daily scan (optional)
+
+`npm run setup -- --daily` adds a scan that looks for new jobs once a day and emails you the good ones. It runs on a locked-down copy of [n8n](https://n8n.io), which has its own [licence](https://docs.n8n.io/sustainable-use-license), free for personal use.
+
+**Daily job scan** under Settings turns the scan and its email on or off. It is off until you turn it on, because each scored job uses your Claude plan. `npm start` must be running to change it. The choice is kept on this computer. Switching off lets a scan or score already in progress finish, then stops. Switching on takes effect within the hour, or at the next `npm start`.
 
 ## Rules it follows
 
 - It never submits, never ticks legal agreements and never replaces text already in a field.
 - It skips boxes you cannot see (see-through, off the page, cut off or tiny), so a page cannot collect your details with hidden ones. A page can still disguise a box in other ways, such as covering it or matching its colours. On a page that cannot scroll, close the pop-up first and press Fill again. The list under **Filled** names every box it filled.
 - Questions it recognises as personal, such as visas, pay, health and diversity, never go to the AI. They use your saved answer or stay blank. It knows many wordings, not every one: check what a draft says.
-- Nothing goes to Claude or n8n until you allow that feature. Drafts, and job scores with CVs, are separate choices you can turn off under **Privacy**.
+- Nothing goes to Claude or the server on your computer until you allow that feature. Drafts, and job scores with CVs, are separate choices you can turn off under **Privacy**.
 - Job sites may upload your CV, or save typed answers as a draft, as soon as fields are filled and before you submit.
 
 ## Your data
 
-Your profile, CV, saved answers, job results and n8n token are encrypted in this Chrome profile (AES-256-GCM; the key is locked with your passphrase through PBKDF2-SHA256, 600,000 rounds). The extension has no accounts, ads or tracking, and its makers receive nothing. It reads the address of the open tab to show the right job, and saves the address and title only for jobs you analyse or use a custom CV for. It reads the page itself when you press **Fill**, **Analyse job** or **Customise CV**.
+Your profile, CV, saved answers, job results and connection token are encrypted in this Chrome profile (AES-256-GCM; the key is locked with your passphrase through PBKDF2-SHA256, 600,000 rounds). The extension has no accounts, ads or tracking, and its makers receive nothing. It reads the address of the open tab to show the right job, and saves the address and title only for jobs you analyse or use a custom CV for. It reads the page itself when you press **Fill**, **Analyse job** or **Customise CV**.
 
-Under **Privacy** you can lock the panel, change the passphrase, or delete everything the extension holds, with the site permissions you gave it. Deleting does not touch your career-ops files, n8n, `~/.job-pipeline`, or anything already sent to a job site or Claude.
+Under **Privacy** you can lock the panel, change the passphrase, or delete everything the extension holds, with the site permissions you gave it. Deleting does not touch your career-ops files, `~/.job-pipeline`, an n8n of your own, or anything already sent to a job site or Claude.
 
 What encryption does not do:
 
@@ -80,8 +92,10 @@ What encryption does not do:
 | `extension/ui.js` | Pages of the panel |
 | `extension/glass.js` | Glass effect on the floating controls |
 | `extension/fonts/` | Inter, under the SIL Open Font License |
-| `extension/job.js` | Talks to n8n for the job buttons |
-| `server/server.js` | Local backend that calls Claude |
+| `extension/job.js` | Talks to the server for the job buttons |
+| `server/server.js` | The server on your computer: drafts, and starts jobs |
+| `pipeline/` | Scores jobs and makes CVs with career-ops and Claude Code |
+| `scripts/` | Setup, start and doctor |
 
 ## Tests
 
@@ -92,7 +106,7 @@ What encryption does not do:
 
 The first live test uses made-up details and blocks every request that could send data to the site. The second orders the real Claude to break out of its fence and checks that it cannot; it uses a little of your Claude plan.
 
-The pipeline tests use a small stand-in for career-ops. Set `CAREER_OPS_DIR` to test against a real one, and `CHROMIUM_PATH` to use a browser you already have.
+The other tests use stand-ins for career-ops, Claude Code and n8n. Set `CAREER_OPS_DIR` to test against a real career-ops, and `CHROMIUM_PATH` to use a browser you already have.
 
 ## Licence
 
