@@ -101,7 +101,7 @@ test('the side panel: profile page, job card, fill, answers and CV', async (t) =
   const note = (words) => panel.waitForFunction((w) => document.getElementById('dailyNote').textContent.includes(w), words);
   await saveToken();
   // Nothing runs the scan: it can be turned off, but not on.
-  await note('On, but nothing runs it yet. Set it up with "npm run setup -- --daily"');
+  await note('On, but nothing runs it yet. Set it up with "npm run setup"');
   assert.equal(await panel.isEnabled('#daily'), true);
   dailyOn = false;
   await saveToken();

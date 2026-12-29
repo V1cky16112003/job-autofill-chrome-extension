@@ -324,7 +324,7 @@ $('token').onchange = async (e) => {
 let dailyRetry;
 // n8n asks every hour. Two hours without a word: it is closed, or was never set up.
 function dailyNote({ on, seen }) {
-  if (!seen) return `${on ? 'On, but nothing runs it yet. ' : ''}Set it up with "npm run setup -- --daily"`;
+  if (!seen) return `${on ? 'On, but nothing runs it yet. ' : ''}Set it up with "npm run setup"`;
   if (!on) return 'Off';
   return Date.now() - seen < 2 * 60 * 60_000 ? 'Runs once a day while "npm start" or your own n8n is open' : `On, but it has not run since ${new Date(seen).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`;
 }
