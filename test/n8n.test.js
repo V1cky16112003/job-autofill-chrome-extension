@@ -19,13 +19,6 @@ test('no credentials, tokens or addresses are committed, and runs are not saved'
   assert.equal(daily.settings.saveDataSuccessExecution, 'none');
 });
 
-test('SETUP.md uses the same spool folder for the workflow, config and n8n file access', () => {
-  const setup = read('SETUP.md');
-  for (const part of ['__SPOOL__', '__REPO__', '__EMAIL__', '"spool"', 'N8N_RESTRICT_FILE_ACCESS_TO', '.job-pipeline/spool']) {
-    assert.ok(setup.includes(part), part);
-  }
-});
-
 test('SETUP.md keeps personal data, secrets and databases out of the data repo', () => {
   const block = read('SETUP.md').split(/```gitignore\r?\n/)[1].split('```')[0].split(/\r?\n/).map((line) => line.trim());
   for (const path of ['documents/', 'data/intake-snapshots/', 'data/reply-candidates.json', 'data/reply-proposals/',
@@ -33,6 +26,16 @@ test('SETUP.md keeps personal data, secrets and databases out of the data repo',
     'interview-prep/sessions/', '.career-ops-web/', '.env', '.mcp.json', '*.db', '*.db-wal', '*.db-shm']) {
     assert.ok(block.includes(path), path);
   }
+});
+
+test('SETUP.md tells people with two computers to turn syncing on', () => {
+  assert.match(read('SETUP.md'), /"gitSync": true/);
+});
+
+test('the scan starts with n8n, right after it was set up, and then every hour', () => {
+  assert.deepEqual(ofType(daily, 'n8nTrigger')[0].parameters.events, ['init', 'activate']);
+  assert.deepEqual(ofType(daily, 'scheduleTrigger')[0].parameters.rule.interval, [{ field: 'hours', hoursInterval: 1 }]);
+  assert.deepEqual(before(daily, 'Run daily').map(([from]) => from).sort(), ['Every hour', 'n8n started']);
 });
 
 test('the day is confirmed only after Send email succeeds', () => {

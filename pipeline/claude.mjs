@@ -53,10 +53,15 @@ export function killClaude() {
   for (const child of running) killTree(child);
 }
 
+/** Jobs run under the user's Claude Code sign-in. An API key kept for the drafts would silently be billed instead. */
+export function claudeEnv({ ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, ...env } = process.env) {
+  return env;
+}
+
 export function runClaude(config, prompt, options = {}, timeoutMs = 20 * 60_000) {
   return new Promise((resolve, reject) => {
     const child = spawn(config.claude, claudeArgs(config, prompt, options),
-      { cwd: config.careerOpsDir, shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+      { cwd: config.careerOpsDir, env: claudeEnv(), shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
     running.add(child);
     let out = '';
     let err = '';

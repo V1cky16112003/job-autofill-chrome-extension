@@ -110,10 +110,10 @@ test('the side panel: profile page, job card, fill, answers and CV', async (t) =
   dailyOn = true;
   seen = Date.now() - 3 * 60 * 60_000;
   await saveToken();
-  await note('n8n has not run since');
+  await note('has not run since');
   seen = Date.now();
   await saveToken();
-  await note('while n8n is open');
+  await note('while "npm start" or your own n8n is open');
   await panel.waitForSelector('#daily:enabled:checked');
   await panel.evaluate(() => document.getElementById('daily').click());
   await panel.waitForSelector('#daily:enabled:not(:checked)');

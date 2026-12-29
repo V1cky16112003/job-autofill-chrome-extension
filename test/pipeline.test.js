@@ -361,6 +361,38 @@ test('stopping the job stops Claude and everything it started', unix, async (t) 
   assert.ok(await gone([run.pid, ...pids]));
 });
 
+test('closing n8n during a scan ends it without an email about a failure', unix, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'closing-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const at = (name) => { mkdirSync(join(dir, name), { recursive: true }); return join(dir, name); };
+  writeFileSync(join(at('.job-pipeline'), 'config.json'), JSON.stringify({ careerOpsDir: at('ops'), dataDir: at('data'), spool: at('spool') }));
+  writeFileSync(join(dir, 'spool', 'daily-on'), '');
+  writeFileSync(join(dir, 'ops', 'scan.mjs'), `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(join(dir, 'pid'))}, String(process.pid)); setInterval(() => {}, 1000);`);
+  const run = spawn(process.execPath, [fileURLToPath(new URL('../pipeline/run.mjs', import.meta.url)), 'daily'],
+    { env: { ...process.env, HOME: dir, USERPROFILE: dir }, stdio: ['ignore', 'pipe', 'ignore'] });
+  let out = '';
+  run.stdout.setEncoding('utf8').on('data', (text) => { out += text; });
+  while (!existsSync(join(dir, 'pid')) || !readFileSync(join(dir, 'pid'), 'utf8')) await sleep(20);
+  run.kill();
+  const code = await new Promise((ok) => run.once('close', ok));
+  assert.deepEqual([code, JSON.parse(out)], [0, { send: false, subject: '', text: '' }]);
+  assert.ok(await gone([Number(readFileSync(join(dir, 'pid'), 'utf8'))]));
+});
+
+test('Claude never gets the API key that pays for drafts', unix, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'key-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const claude = join(dir, 'claude');
+  writeFileSync(claude, `#!${process.execPath}\nconsole.log(Object.keys(process.env).join());\n`, { mode: 0o755 });
+  const names = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+  const before = names.map((name) => process.env[name]);
+  t.after(() => names.forEach((name, i) => { if (before[i] === undefined) delete process.env[name]; else process.env[name] = before[i]; }));
+  for (const name of names) process.env[name] = 'x';
+  const { stdout } = await runClaude({ careerOpsDir, dataDir: dir, claude }, '1');
+  assert.match(stdout, /PATH/);
+  for (const name of names) assert.ok(!stdout.includes(name), name);
+});
+
 test('a rejected CLI flag is not reported as signed out or out of usage', async (t) => {
   const { config, deps } = setup(t, { claude: () => ({ code: 1, stdout: "error: unknown option '--x'\nUsage: claude [options]" }) });
   await assert.rejects(analyse(config, deps, { url }), (e) => !(e instanceof ClaudeUnavailable));
@@ -672,7 +704,9 @@ test('the daily switch is off on a new install, and off means no scan, no Claude
   const s = dailySetup(t);
   assert.equal(getStatus(s.config, 'daily').daily, true);
   await flip(s, false);
+  assert.equal(getStatus(s.config, 'daily').seen, null, 'nothing runs the scan yet');
   assert.equal((await daily(s.config, s.deps)).send, false);
+  assert.ok(Date.now() - getStatus(s.config, 'daily').seen < 60_000, 'switched off, it still says that something would run it');
   assert.deepEqual([s.calls.claude, s.calls.sh.includes('scan.mjs')], [0, false]);
   await flip(s, true);
   assert.equal((await daily(s.config, s.deps)).send, true);

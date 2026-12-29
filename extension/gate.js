@@ -142,7 +142,7 @@ async function stopWork(n8nToken) {
   const server = { fetch: (...a) => fetch(...a), storage: { get: async () => ({ n8nToken }) } };
   return within(8000, stopJobs(server).then(() => dailyScan(server, false)));
 }
-const STILL_ON = 'The daily scan could not be reached. If it is on, stop n8n.';
+const STILL_ON = 'The daily scan could not be reached. If it is on, close "npm start" or your own n8n.';
 
 async function withdraw(name) {
   await consent.record(name, false);

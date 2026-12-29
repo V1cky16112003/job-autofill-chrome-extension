@@ -138,7 +138,7 @@ test('an older install is encrypted, keeps every value and has to agree first', 
   const now = JSON.stringify(await stored(panel));
   assert.deepEqual(SECRETS.filter((word) => now.includes(word)), []);
   assert.equal(await panel.isHidden('#trouble'), true);
-  assert.match(await panel.textContent('#dailyNote'), /it still runs in n8n/, 'never shown as off');
+  assert.match(await panel.textContent('#dailyNote'), /it still runs/, 'never shown as off');
   // The old "Draft with Claude" tick does not count as agreement.
   assert.equal(await panel.isChecked('#allow-drafts'), false);
   assert.deepEqual(sent, []);

@@ -4,13 +4,16 @@ import { killClaude, runClaude } from './claude.mjs';
 import { loadConfig } from './config.mjs';
 import { getStatus, runJob } from './job.mjs';
 
+const [command, id] = process.argv.slice(2);
 const scripts = new Set();
 // Stop, or closing n8n: nothing this job started may live on.
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
   process.on(signal, () => {
     killClaude();
     for (const child of scripts) child.kill(); // gently: git removes its lock file
-    process.exit(1);
+    // n8n still finishes the workflow while it closes, and would email this as a failure.
+    if (command === 'daily') console.log(JSON.stringify({ send: false, subject: '', text: '' }));
+    process.exit(command === 'daily' ? 0 : 1);
   });
 }
 
@@ -27,7 +30,6 @@ const sh = (cmd, args, cwd) => new Promise((done) => {
   child.on('error', () => scripts.delete(child));
 });
 
-const [command, id] = process.argv.slice(2);
 try {
   const config = loadConfig();
   // Inherited by every child: claude and the career-ops scripts.

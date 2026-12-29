@@ -326,7 +326,7 @@ let dailyRetry;
 function dailyNote({ on, seen }) {
   if (!seen) return `${on ? 'On, but nothing runs it yet. ' : ''}Set it up with "npm run setup -- --daily"`;
   if (!on) return 'Off';
-  return Date.now() - seen < 2 * 60 * 60_000 ? 'Runs once a day while n8n is open' : `On, but n8n has not run since ${new Date(seen).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`;
+  return Date.now() - seen < 2 * 60 * 60_000 ? 'Runs once a day while "npm start" or your own n8n is open' : `On, but it has not run since ${new Date(seen).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`;
 }
 async function showDaily(on) {
   clearTimeout(dailyRetry);
@@ -334,7 +334,7 @@ async function showDaily(on) {
     $('daily').checked = $('daily').disabled = false;
     // An older version may have turned it on, and only the server knows.
     const mayRun = (await store.get('n8nToken')).n8nToken && !(await consent.stopped('jobs'));
-    $('dailyNote').textContent = mayRun ? 'Not allowed here. If it was on before, it still runs in n8n' : 'Asks you first';
+    $('dailyNote').textContent = mayRun ? 'Not allowed here. If it was on before, it still runs' : 'Asks you first';
     return;
   }
   $('daily').disabled = true;
