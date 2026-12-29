@@ -11,7 +11,7 @@
   <h1 class="large">Before you start</h1>
   <p id="welcomeNote" class="foot" role="status"></p>
   <ul class="group">
-      <li class="row"><span class="t"><b>Kept on this computer, encrypted</b><small>Your profile, CV, saved answers, job links and results, and your n8n token.</small></span></li>
+      <li class="row"><span class="t"><b>Kept on this computer, encrypted</b><small>Your profile, CV, saved answers, job links and results, and your connection token.</small></span></li>
       <li class="row"><span class="t"><b>Goes to a job site</b><small>Your details and CV, only when you fill a form. Some sites save them before you submit.</small></span></li>
       <li class="row"><span class="t"><b>Goes to Claude</b><small>Nothing, unless you allow it. Drafted answers ask first, and so do job scores and CVs.</small></span></li>
       <li class="row"><span class="t"><b>Read from Chrome</b><small>The address and title of the open tab, to show the right job. They are saved only for jobs you analyse or use a custom CV for. The page itself is read when you press Fill, Analyse job or Customise CV.</small></span></li>
@@ -89,7 +89,7 @@
   <div class="group icons">
     <button type="button" class="row go" data-open="original"><span class="ic cv" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5"/></svg></span><span class="t">My original CV</span></button>
     <button type="button" class="row go" data-open="answers"><span class="ic said" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v11h-8l-4 4v-4H4zM8 9h8M8 12h5"/></svg></span><span class="t">Saved answers</span><span id="savedCount" class="v"></span></button>
-    <button type="button" class="row go" data-open="n8n"><span class="ic link" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span><span class="t">n8n connection</span></button>
+    <button type="button" class="row go" data-open="connection"><span class="ic link" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span><span class="t">Connection</span></button>
     <label class="row check"><span class="ic scan" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 6h14v14H5zM5 10h14M9 3v4M15 3v4"/></svg></span><span class="t">Daily job scan<small id="dailyNote" role="status"></small></span><input id="daily" type="checkbox" aria-describedby="dailyNote" disabled></label>
     <button type="button" class="row go" data-open="privacy"><span class="ic priv" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 11h12v9H6zM9 11V7.5a3 3 0 0 1 6 0V11"/></svg></span><span class="t">Privacy</span></button>
   </div>
@@ -152,10 +152,10 @@
   <p class="foot">Fill reuses an answer when a form asks exactly the same question.</p>
 </section>
 
-<section id="n8n" class="page sub" aria-label="n8n connection" inert>
-  <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>n8n connection</h1></div>
-  <div class="group"><label class="row"><span class="t">n8n token</span><input id="token" type="password" autocomplete="off" placeholder="Paste it here"></label></div>
-  <p id="tokenStatus" class="foot" role="status">Analyse job and Customise CV run through n8n on this computer. Drafted answers use the same token.</p>
+<section id="connection" class="page sub" aria-label="Connection" inert>
+  <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>Connection</h1></div>
+  <div class="group"><label class="row"><span class="t">Token</span><input id="token" type="password" autocomplete="off" placeholder="Paste it here"></label></div>
+  <p id="tokenStatus" class="foot" role="status">For drafted answers, job scores and custom CVs. Start the server on this computer with <code>npm start</code>. The token is in the file <code>.job-pipeline/token</code> in your home folder.</p>
 </section>
 
 <section id="privacy" class="page sub" aria-label="Privacy" inert>
@@ -216,7 +216,7 @@
   <div class="bar"><button type="button" class="back glass" data-lens="22" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg></button><h1>Score jobs and make CVs</h1></div>
   <ul class="group">
       <li class="row"><span class="t"><b>What is sent</b><small>The link and text of the job page without its form, and your career-ops files, such as your CV and career profile.</small></span></li>
-      <li class="row"><span class="t"><b>Who gets it</b><small>n8n on this computer, which passes it to Anthropic, the company behind Claude, under your own Claude Code account. For a score, Claude also searches the web.</small></span></li>
+      <li class="row"><span class="t"><b>Who gets it</b><small>A small server on this computer, which passes it to Anthropic, the company behind Claude, under your own Claude Code account. For a score, Claude also searches the web.</small></span></li>
       <li class="row"><span class="t"><b>Daily job scan</b><small>The same for new jobs once a day, with an email of the results. Only while its switch is on.</small></span></li>
   </ul>
   <p class="foot">Turn it off any time under Privacy.</p>

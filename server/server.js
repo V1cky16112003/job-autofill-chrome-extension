@@ -1,11 +1,13 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import Anthropic from '@anthropic-ai/sdk';
+import { HOME } from '../pipeline/config.mjs';
+import { endJobs, jobStatus, startJob } from './jobs.js';
 
+const PORT = 8787;
 const MAX_BODY = 20 * 1024 * 1024;
 
 const SYSTEM = `You fill in job application questions for the applicant whose CV and profile are supplied.
@@ -63,44 +65,91 @@ const valid = ({ questions, jobText, profile, cv }) =>
 
 const digest = (value) => createHash('sha256').update(String(value ?? '')).digest();
 
-/** The token the panel must send, the same one n8n checks. Made on first use, in a file only this user can read. */
-export function readToken(path = join(homedir(), '.job-pipeline', 'token')) {
+/** The token the panel must send. Made on first use, in a file only this user can read. */
+export function readToken(path = join(HOME, 'token')) {
   let token = '';
   try { token = readFileSync(path, 'utf8').trim(); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   if (token) return token;
   token = randomBytes(32).toString('hex');
-  mkdirSync(dirname(path), { recursive: true });
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, `${token}\n`, { mode: 0o600 });
-  console.log(`Made a new token in ${path}. Paste it in the panel under "n8n connection". If n8n already has a token, put that one in the file instead and start this again.`);
+  console.log(`Made a new token in ${path}. Paste it in the panel under "Connection".`);
   return token;
 }
 
-export const createServer = (token, ask = askClaude) =>
+// The actions pipeline/job.mjs knows. A link must be a web page: it is given to career-ops and Claude.
+const web = (url) => text(url, 8000) && URL.canParse(url) && /^https?:$/.test(new URL(url).protocol);
+const validJob = ({ action, url, jobText }) => ['stop', 'daily-on', 'daily-off'].includes(action)
+  || (['analyse', 'cv'].includes(action) && web(url) && (jobText === undefined || text(jobText, 30_000)));
+
+async function readBody(req, max) {
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    if ((size += c.length) > max) return;
+    chunks.push(c);
+  }
+  return JSON.parse(Buffer.concat(chunks)) || {};
+}
+
+const fromExtension = (origin) => !!origin?.startsWith('chrome-extension://');
+
+/** `ask` drafts answers; `jobs` is {start, status} from jobs.js. */
+export const createServer = (token, ask = askClaude, jobs = { start: startJob, status: jobStatus }) =>
   http.createServer(async (req, res) => {
     const reply = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
-    // Websites cannot fake this header. The token keeps out other extensions and programs, which can.
-    if (!req.headers.origin?.startsWith('chrome-extension://')) return reply(403, { error: 'Extension only' });
-    if (!token || !timingSafeEqual(digest(req.headers['x-pipeline-token']), digest(token))) return reply(401, { error: 'Wrong token. Paste it again under "n8n connection".' });
-    if (req.method !== 'POST' || req.url !== '/answers') return reply(404, { error: 'Not found' });
+    const { origin } = req.headers;
+    // Websites cannot fake or leave out this header on a POST. Chrome leaves it out when the panel only reads (GET); a website's
+    // own GET cannot carry the token without a question to this server first, which is refused here.
+    const allowed = fromExtension(origin) || (req.method === 'GET' && origin === undefined);
+    if (!allowed) return reply(403, { error: 'Extension only' });
+    // The token keeps out other extensions and programs, which can fake it.
+    if (!token || !timingSafeEqual(digest(req.headers['x-pipeline-token']), digest(token))) return reply(401, { error: 'Wrong token. Paste it again under "Connection".' });
+    const [path, query] = req.url.split('?');
     try {
-      const chunks = [];
-      let size = 0;
-      for await (const c of req) {
-        if ((size += c.length) > MAX_BODY) return reply(413, { error: 'CV is too large' });
-        chunks.push(c);
+      switch (`${req.method} ${path}`) {
+        case 'POST /answers': {
+          const b = await readBody(req, MAX_BODY);
+          if (!b) return reply(413, { error: 'CV is too large' });
+          if (!valid(b)) return reply(400, { error: 'Bad request' });
+          return reply(200, { answers: await ask(b) });
+        }
+        case 'POST /job': {
+          const b = await readBody(req, 200_000);
+          if (!b || !validJob(b)) return reply(400, { error: 'Bad request' });
+          const { action, url, jobText } = b;
+          return reply(200, { id: jobs.start({ action, url, jobText }) });
+        }
+        case 'GET /job-status': {
+          const ids = new URLSearchParams(query).getAll('id');
+          if (ids.length !== 1 || !/^[a-z0-9-]{1,64}$/.test(ids[0])) return reply(400, { error: 'Not a valid job id.' });
+          return reply(200, jobs.status(ids[0]));
+        }
+        default: return reply(404, { error: 'Not found' });
       }
-      const b = JSON.parse(Buffer.concat(chunks));
-      if (!b || !valid(b)) return reply(400, { error: 'Bad request' });
-      reply(200, { answers: await ask(b) });
     } catch (e) {
-      console.error(e.message);
       if (e instanceof SyntaxError) return reply(400, { error: 'Unreadable data' });
+      if (e.code === 'NOT_SET_UP') return reply(409, { error: e.message });
+      console.error(e.message);
+      if (path !== '/answers') return reply(500, { error: e.message });
       if (e instanceof Anthropic.AuthenticationError || /authentication method|api.?key/i.test(e.message))
-        return reply(502, { error: 'The backend is not signed in to the Claude API. See README.' });
+        return reply(502, { error: 'The server is not signed in to the Claude API. See README.' });
       if (e instanceof Anthropic.RateLimitError) return reply(502, { error: 'Claude is rate limited. Try again in a minute.' });
       reply(502, { error: `Claude request failed: ${e.message}` });
     }
   });
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href)
-  createServer(readToken()).listen(8787, '127.0.0.1', () => console.log('Job Autofill backend on http://127.0.0.1:8787'));
+/** Listens for the panel. Resolves once it does; closing this program also ends its jobs. */
+export async function listen(port = PORT) {
+  const server = createServer(readToken());
+  await new Promise((ok, fail) => server.once('error', fail).listen(port, '127.0.0.1', ok)).catch((err) => {
+    throw err.code === 'EADDRINUSE' ? new Error(`Port ${port} is already in use. This may already be running in another window.`) : err;
+  });
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { endJobs(); process.exit(0); });
+  console.log(`Job Autofill is ready on this computer (http://127.0.0.1:${server.address().port}). Keep this window open.`);
+  return server;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  await listen().catch((err) => { console.error(err.message); process.exitCode = 1; });
+}

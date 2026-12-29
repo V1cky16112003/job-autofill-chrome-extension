@@ -209,7 +209,7 @@ test('delete everything leaves nothing, and starts as new', async () => {
 
 test('agreement: each feature is its own choice, and new wording asks again', async () => {
   const local = area();
-  let access = [LOCAL.jobs];
+  let access = [LOCAL];
   const consent = createConsent({ local, permissions: { contains: async ({ origins }) => origins.every((o) => access.includes(o)) } });
   assert.equal(await consent.answer('jobs'), undefined);
   await assert.rejects(consent.check('jobs'), (e) => e.final && /under Privacy/.test(e.message));
@@ -218,7 +218,7 @@ test('agreement: each feature is its own choice, and new wording asks again', as
   await assert.rejects(consent.check('drafts'), /Turn on "Draft open questions"/);
   access = [];
   await assert.rejects(consent.check('jobs'), /Chrome no longer allows this/);
-  access = [LOCAL.jobs];
+  access = [LOCAL];
   await consent.record('drafts', false);
   assert.equal(await consent.answer('drafts'), false);
   // Agreed to another text than the one shown now.

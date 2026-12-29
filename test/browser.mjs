@@ -68,7 +68,7 @@ export const agree = (panel, ...names) => panel.evaluate(async (list) => {
   const { consent } = await import('./gate.js');
   const { LOCAL } = await import('./consent.js');
   for (const name of list) await consent.record(name, true);
-  await chrome.permissions.request({ origins: list.map((name) => LOCAL[name]) });
+  await chrome.permissions.request({ origins: [LOCAL] });
 }, names);
 
 /** Closes the browser, waiting for it to write its files, and opens the same profile again. */

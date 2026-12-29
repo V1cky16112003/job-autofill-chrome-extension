@@ -1,31 +1,8 @@
 // CLI: node pipeline/run.mjs job <id> | status <id> | daily | daily-sent. Prints one JSON line.
 import { execFile } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
 import { killClaude, runClaude } from './claude.mjs';
+import { loadConfig } from './config.mjs';
 import { getStatus, runJob } from './job.mjs';
-
-function loadConfig() {
-  const path = join(homedir(), '.job-pipeline', 'config.json');
-  const config = JSON.parse(readFileSync(path, 'utf8'));
-  config.claude ??= 'claude';
-  for (const name of ['careerOpsDir', 'dataDir', 'spool', 'claude']) {
-    if (typeof config[name] !== 'string' || !config[name]) throw new Error(`Set "${name}" in ${path}.`);
-    config[name] = config[name].replace(/^~(?=$|[\\/])/, () => homedir());
-    // A bare "claude" stays a PATH lookup.
-    if (name !== 'claude') config[name] = resolve(config[name]);
-  }
-  // Claude's fence names these folders, so a link must not hide where they really are.
-  for (const name of ['careerOpsDir', 'dataDir']) {
-    try { config[name] = realpathSync(config[name]); } catch { throw new Error(`"${name}" in ${path} is not a folder: ${config[name]}`); }
-  }
-  try { config.spool = realpathSync(config.spool); } catch { /* made when first used */ }
-  // The data repo is committed with `add -A`: lock and status files must stay out of it.
-  const inside = relative(config.dataDir, config.spool);
-  if (!inside.startsWith('..') && !isAbsolute(inside)) throw new Error('"spool" must be outside "dataDir".');
-  return config;
-}
 
 const scripts = new Set();
 // Stop, or closing n8n: nothing this job started may live on.

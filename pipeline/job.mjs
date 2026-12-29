@@ -548,7 +548,7 @@ export async function withLock(config, { priority } = {}, fn) {
 
 const statusPath = (config, id) => join(config.spool, `${id}.status.json`);
 
-function writeStatus(config, id, state, { role = null, message = '' } = {}) {
+export function writeStatus(config, id, state, { role = null, message = '' } = {}) {
   const status = { id, state, role, message, cv: null };
   mkdirSync(config.spool, { recursive: true });
   replaceFile(statusPath(config, id), JSON.stringify({ ...status, pid: process.pid }));
@@ -568,10 +568,15 @@ const switchPath = (config, on) => join(config.spool, on ? 'daily-on' : 'daily-o
 export const dailyOn = (config) => existsSync(switchPath(config, true))
   || (!existsSync(switchPath(config, false)) && existsSync(join(config.dataDir, 'pipeline-state', 'since')));
 
+// When a runner (n8n, every hour) last asked for the daily run, on or off; null if none ever did.
+const seenPath = (config) => join(config.spool, 'daily-seen');
+export const markSeen = (config) => writeFileSync(seenPath(config), '');
+const dailySeen = (config) => { try { return statSync(seenPath(config)).mtimeMs; } catch { return null; } };
+
 export function getStatus(config, id) {
   jobId(id);
-  // Not a job (n8n's ids are numbers): the panel reads the switch through the same webhook.
-  if (id === 'daily') return { id, state: 'done', daily: dailyOn(config) };
+  // Not a job (their ids are random): the panel reads the switch the same way.
+  if (id === 'daily') return { id, state: 'done', daily: dailyOn(config), seen: dailySeen(config) };
   const failed = (message) => ({ id, state: 'failed', role: null, message, cv: null });
   let saved;
   try {

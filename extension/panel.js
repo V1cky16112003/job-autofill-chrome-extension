@@ -1,7 +1,7 @@
 import { norm, resolve, checkAnswer, draftFacts, isConsent, matchEntries, wrongCountry } from './match.js';
 import { LOCAL } from './consent.js';
 import { activeTab, consent, onConsent, store, unlocked, withConsent } from './gate.js';
-import { activeCv, analyseJob, CUT_OFF, customiseJob, cvNote, dailyScan, jobFor, newestCv, resume, saveToken, shownFor, stopJobs, submit, useCustomCv, useMainCv } from './job.js';
+import { activeCv, analyseJob, CUT_OFF, customiseJob, cvNote, dailyScan, jobFor, newestCv, NOT_RUNNING, resume, saveToken, SERVER, shownFor, stopJobs, submit, useCustomCv, useMainCv } from './job.js';
 import { NAMES } from './store.js';
 import { $, make, openPage } from './ui.js';
 
@@ -29,7 +29,7 @@ async function connect(local) {
 async function askAi(fields, profile, cv) {
   await consent.check('drafts');
   const { n8nToken } = await store.get('n8nToken');
-  if (!n8nToken) throw new Error('Paste your token under "n8n connection" to draft answers.');
+  if (!n8nToken) throw new Error('Paste your token under "Connection" to draft answers.');
   // An embedded form has the questions; the page around it has the advert.
   const texts = await run(fields[0].tabId, { frameIds: [...new Set([0, fields[0].frameId])] }, () => jobFill.jobText());
   const jobText = texts.map((t) => t.result ?? '').join('\n\n').slice(0, 30000);
@@ -40,12 +40,12 @@ async function askAi(fields, profile, cv) {
   }));
   let res;
   try {
-    res = await fetch('http://127.0.0.1:8787/answers', {
+    res = await fetch(`${SERVER}/answers`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Pipeline-Token': n8nToken },
       body: JSON.stringify({ questions, jobText, profile: draftFacts(profile), cv: cv?.base64 }),
     });
   } catch {
-    throw new Error('The backend is not running. Start it with "npm run server".');
+    throw new Error(NOT_RUNNING);
   }
   const body = await res.json();
   if (!res.ok) throw new Error(body.error);
@@ -74,7 +74,7 @@ async function fillPage(retried = false, note = '') {
   $('results').replaceChildren();
   status('Reading the form…');
   const drafts = await consent.answer('drafts');
-  const { id: tabId, url } = await connect(drafts && LOCAL.drafts);
+  const { id: tabId, url } = await connect(drafts && LOCAL);
   const cv = activeCv(data, url);
   // A company page often embeds the real form. Then ignore the page's own search and newsletter boxes.
   const all = await run(tabId, { allFrames: true }, () => globalThis.jobFill?.known);
@@ -194,9 +194,9 @@ async function showSaved() {
 }
 
 // ---- this job ----
-const n8n = {
+const server = {
   storage: store,
-  // Nothing reaches n8n unless the user allowed it.
+  // Nothing reaches the job scores unless the user allowed it.
   async fetch(...a) {
     await consent.check('jobs');
     return fetch(...a);
@@ -206,7 +206,7 @@ const n8n = {
 function openJob() {
   let tab;
   return {
-    connect: async () => (tab = await connect(LOCAL.jobs)),
+    connect: async () => (tab = await connect(LOCAL)),
     main: async () => (await run(tab.id, { frameIds: [0] }, () => ({ selection: String(getSelection()), title: document.title, body: document.body.innerText })))[0].result,
     frames: async () => (await run(tab.id, { allFrames: true }, () => jobFill.jobText())).map((t) => t.result ?? ''),
   };
@@ -252,19 +252,19 @@ function showJob(v, job) {
 $('stop').onclick = async () => {
   $('stop').disabled = true;
   $('jobStatus').textContent = 'Stopping…';
-  try { await stopJobs(n8n); } catch (e) { $('jobStatus').textContent = e.message; $('stop').disabled = false; }
+  try { await stopJobs(server); } catch (e) { $('jobStatus').textContent = e.message; $('stop').disabled = false; }
 };
 
 $('analyse').onclick = () => withConsent('jobs', () => {
   $('analyse').disabled = $('customise').disabled = true;
-  analyseJob(n8n, openJob(), showJob);
+  analyseJob(server, openJob(), showJob);
 }, { site: true });
 $('customise').onclick = () => withConsent('jobs', () => {
   $('analyse').disabled = $('customise').disabled = true;
   const pasted = $('pasted').value;
   $('pasted').value = '';
   $('pasteBox').open = false;
-  customiseJob(n8n, openJob(), showJob, pasted);
+  customiseJob(server, openJob(), showJob, pasted);
 }, { site: true });
 
 async function showCv() {
@@ -322,11 +322,17 @@ $('token').onchange = async (e) => {
 
 // ---- daily scan switch ----
 let dailyRetry;
+// n8n asks every hour. Two hours without a word: it is closed, or was never set up.
+function dailyNote({ on, seen }) {
+  if (!seen) return `${on ? 'On, but nothing runs it yet. ' : ''}Set it up with "npm run setup -- --daily"`;
+  if (!on) return 'Off';
+  return Date.now() - seen < 2 * 60 * 60_000 ? 'Runs once a day while n8n is open' : `On, but n8n has not run since ${new Date(seen).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`;
+}
 async function showDaily(on) {
   clearTimeout(dailyRetry);
   if ((await consent.answer('jobs')) !== true) {
     $('daily').checked = $('daily').disabled = false;
-    // An older version may have turned it on, and only n8n knows.
+    // An older version may have turned it on, and only the server knows.
     const mayRun = (await store.get('n8nToken')).n8nToken && !(await consent.stopped('jobs'));
     $('dailyNote').textContent = mayRun ? 'Not allowed here. If it was on before, it still runs in n8n' : 'Asks you first';
     return;
@@ -334,13 +340,14 @@ async function showDaily(on) {
   $('daily').disabled = true;
   if (on !== undefined) $('dailyNote').textContent = 'Saving…';
   try {
-    $('daily').checked = await dailyScan(n8n, on);
-    $('dailyNote').textContent = $('daily').checked ? 'Runs once a day while n8n is open' : 'Off';
-    $('daily').disabled = false;
+    const scan = await dailyScan(server, on);
+    $('daily').checked = scan.on;
+    $('dailyNote').textContent = dailyNote(scan);
+    $('daily').disabled = !scan.on && !scan.seen; // without a runner it could only be turned off
   } catch (e) {
     if (on !== undefined) $('daily').checked = !on;
     $('dailyNote').textContent = e.message;
-    // n8n may still be starting. Without a token, saving one tries again.
+    // The server may still be starting. Without a token, saving one tries again.
     if (!e.final) dailyRetry = setTimeout(showDaily, 10000);
   }
 }
@@ -425,11 +432,11 @@ showSaved();
 $('token').value = (await store.get('n8nToken')).n8nToken ?? '';
 showTrouble();
 await showTab();
-resume(n8n, showJob);
+resume(server, showJob);
 showDaily();
 onConsent(async (name) => {
   if (name !== 'jobs') return;
   showDaily();
   // Jobs left running when the feature was turned off are picked up again.
-  if (await consent.answer(name)) resume(n8n, showJob);
+  if (await consent.answer(name)) resume(server, showJob);
 });

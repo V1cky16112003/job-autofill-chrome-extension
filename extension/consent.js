@@ -1,10 +1,10 @@
-// What the user agreed to, and the address on this computer each AI feature talks to. No DOM here.
-import { final } from './job.js';
+// What the user agreed to. No DOM here.
+import { final, SERVER } from './job.js';
 
-export const LOCAL = { drafts: 'http://127.0.0.1:8787/*', jobs: 'http://127.0.0.1:5678/*' };
+export const LOCAL = `${SERVER}/*`; // the one address on this computer; every AI feature needs it
 export const TITLES = { drafts: 'Draft open questions', jobs: 'Analyse job and Customise CV' };
 // Raise a number when its text in panel.html changes what it asks for: everyone is then asked again.
-const TEXT = { basics: 1, drafts: 1, jobs: 1 };
+const TEXT = { basics: 1, drafts: 1, jobs: 2 };
 
 export function createConsent({ local, permissions }) {
   const slot = (name) => `agreed-${name}`; // one each, so two windows cannot undo each other
@@ -15,13 +15,13 @@ export function createConsent({ local, permissions }) {
   }
   return {
     answer,
-    /** `stopped`: n8n confirmed that nothing of this feature runs there any more. */
+    /** `stopped`: the server confirmed that nothing of this feature runs any more. */
     record: (name, yes, stopped = false) => local.set({ [slot(name)]: { yes, stopped, text: TEXT[name], on: new Date().toISOString().slice(0, 10) } }),
     stopped: async (name) => !!(await local.get(slot(name)))[slot(name)]?.stopped,
     /** Every request to this computer passes here first. */
     async check(name) {
       if ((await answer(name)) !== true) throw final(`Turn on "${TITLES[name]}" under Privacy first.`);
-      if (!(await permissions.contains({ origins: [LOCAL[name]] }))) throw final(`Chrome no longer allows this. Turn "${TITLES[name]}" off and on again under Privacy.`);
+      if (!(await permissions.contains({ origins: [LOCAL] }))) throw final(`Chrome no longer allows this. Turn "${TITLES[name]}" off and on again under Privacy.`);
     },
   };
 }

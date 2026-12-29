@@ -88,15 +88,32 @@ test('the side panel: profile page, job card, fill, answers and CV', async (t) =
   assert.equal(await panel.textContent('#dailyNote'), 'Asks you first');
   await agree(panel, 'jobs');
   let dailyOn = true;
-  await ctx.route('http://127.0.0.1:5678/**', (route) => {
+  let seen = null;
+  await ctx.route('http://127.0.0.1:8787/**', (route) => {
     const body = route.request().postDataJSON();
     if (body) dailyOn = body.action === 'daily-on';
-    return route.fulfill({ json: body ? { id: '1' } : { state: 'done', daily: dailyOn } });
+    return route.fulfill({ json: body ? { id: '1' } : { state: 'done', daily: dailyOn, seen } });
   });
-  await panel.evaluate(() => {
+  const saveToken = () => panel.evaluate(() => {
     document.getElementById('token').value = 't0k';
     document.getElementById('token').dispatchEvent(new Event('change'));
   });
+  const note = (words) => panel.waitForFunction((w) => document.getElementById('dailyNote').textContent.includes(w), words);
+  await saveToken();
+  // Nothing runs the scan: it can be turned off, but not on.
+  await note('On, but nothing runs it yet. Set it up with "npm run setup -- --daily"');
+  assert.equal(await panel.isEnabled('#daily'), true);
+  dailyOn = false;
+  await saveToken();
+  await note('Set it up with');
+  await panel.waitForSelector('#daily:disabled:not(:checked)');
+  dailyOn = true;
+  seen = Date.now() - 3 * 60 * 60_000;
+  await saveToken();
+  await note('n8n has not run since');
+  seen = Date.now();
+  await saveToken();
+  await note('while n8n is open');
   await panel.waitForSelector('#daily:enabled:checked');
   await panel.evaluate(() => document.getElementById('daily').click());
   await panel.waitForSelector('#daily:enabled:not(:checked)');
@@ -130,11 +147,11 @@ test('Fill never submits, never sends a personal question to the AI, and never f
   const requests = [];
   await ctx.route(/^https?:/, (route) => {
     const r = route.request();
-    if (r.url().startsWith('http://127.0.0.1:8787')) {
+    if (r.url() === 'http://127.0.0.1:8787/answers') {
       requests.push({ token: r.headers()['x-pipeline-token'], body: r.postDataJSON() });
       return route.fulfill({ json: { answers: [{ id: '0', values: ['Bar'] }] } });
     }
-    if (r.url().startsWith('http://127.0.0.1:5678')) return route.fulfill({ json: { state: 'done', daily: false } });
+    if (r.url().startsWith('http://127.0.0.1:8787')) return route.fulfill({ json: { state: 'done', daily: false } });
     if (r.method() !== 'GET') requests.push({ unexpected: r.url() });
     return route.fulfill({ contentType: 'text/html', body: page });
   });

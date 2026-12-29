@@ -147,7 +147,7 @@ test('an older install is encrypted, keeps every value and has to agree first', 
 test('nothing goes to this computer before Allow, and "Not now" is respected', async (t) => {
   const session = await launch();
   t.after(() => session.ctx.close());
-  const { panel, sent } = await openPanel(session, { reply: (r) => (r.url().includes(':8787') ? { answers: [{ id: '0', values: ['Bar'] }] } : r.method() === 'POST' ? { id: 'j1' } : r.url().includes('daily') ? { daily: false } : { state: 'running' }) });
+  const { panel, sent } = await openPanel(session, { reply: (r) => (r.url().endsWith('/answers') ? { answers: [{ id: '0', values: ['Bar'] }] } : r.method() === 'POST' ? { id: 'j1' } : r.url().includes('daily') ? { daily: false } : { state: 'running' }) });
   await firstRun(panel);
   await save(panel, { profile: DATA.profile, cv: DATA.cv, n8nToken: DATA.n8nToken });
   await panel.reload();
@@ -192,13 +192,13 @@ test('nothing goes to this computer before Allow, and "Not now" is respected', a
   assert.equal(await panel.isChecked('#allow-jobs'), false);
   assert.deepEqual(sent, []);
 
-  // Allowed: one question for the page and n8n together, then the job runs.
+  // Allowed: one question for the page and this computer together, then the job runs.
   await panel.evaluate(() => { delete localStorage.refuse; asked.length = 0; });
   await press(panel, '#ask-jobs .main');
   await panel.waitForSelector('#stop:visible');
-  assert.deepEqual(await panel.evaluate(() => asked), [['http://127.0.0.1:5678/*', 'https://jobs.lever.co/*']]);
+  assert.deepEqual(await panel.evaluate(() => asked), [['http://127.0.0.1:8787/*', 'https://jobs.lever.co/*']]);
   assert.equal(sent.filter((r) => r.body?.action === 'analyse').length, 1);
-  assert.equal(sent.filter((r) => r.url.includes(':8787')).length, 0, 'the drafts are a separate choice');
+  assert.equal(sent.filter((r) => r.url.endsWith('/answers')).length, 0, 'the drafts are a separate choice');
 
   // Permission taken away in Chrome's settings: a clear message, and no request.
   await panel.evaluate(() => { localStorage.given = '[]'; });
@@ -215,7 +215,7 @@ test('turning a feature off stops it and gives its access back', async (t) => {
   let daily = true;
   const { panel, sent } = await openPanel(session, { reply: (r) => {
     if (r.method() === 'POST') { if (r.postDataJSON().action === 'daily-off') daily = false; return { id: 'x' }; }
-    return { state: 'done', daily };
+    return { state: 'done', daily, seen: Date.now() };
   } });
   await firstRun(panel);
   await save(panel, { profile: DATA.profile, n8nToken: DATA.n8nToken });
@@ -228,10 +228,13 @@ test('turning a feature off stops it and gives its access back', async (t) => {
   await press(panel, '#allow-jobs');
   await panel.waitForFunction(() => /daily scan is off too/.test(document.getElementById('privacyNote').textContent));
   assert.deepEqual(sent.filter((r) => r.body).map((r) => r.body.action), ['stop', 'daily-off']);
-  await panel.waitForFunction(() => localStorage.given === '["http://127.0.0.1:8787/*"]');
+  await panel.waitForTimeout(300);
+  assert.equal(await panel.evaluate(() => localStorage.given), '["http://127.0.0.1:8787/*"]', 'drafts still need it');
   assert.equal(await panel.isChecked('#allow-jobs'), false);
   assert.equal(await panel.isChecked('#allow-drafts'), true);
   assert.equal(await panel.textContent('#dailyNote'), 'Asks you first');
+  await press(panel, '#allow-drafts');
+  await panel.waitForFunction(() => localStorage.given === '[]');
   // On again: it asks again.
   await press(panel, '#allow-jobs');
   await panel.waitForSelector('#ask-jobs.open');
@@ -367,7 +370,7 @@ test('a Fill keeps to the tab it began on', async (t) => {
   t.after(() => session.ctx.close());
   const { panel } = await openPanel(session);
   let answer;
-  await session.ctx.route('http://127.0.0.1:8787/**', async (route) => {
+  await session.ctx.route('http://127.0.0.1:8787/answers', async (route) => {
     await new Promise((ok) => { answer = ok; });
     await route.fulfill({ json: { answers: [{ id: '0', values: ['For the first employer'] }] } });
   });
