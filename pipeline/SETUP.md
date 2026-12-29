@@ -163,6 +163,14 @@ Run `npm run setup` again: it keeps these settings and checks them. Set up the d
 3. Delete `~/career-ops` only if you do not use it: your CV, reports and job history are in there.
 4. In the panel: **Privacy**, **Delete everything**. Then remove the extension.
 
+## The fact check blocked my CV
+
+career-ops compares every tailored CV with your `cv.md`. It refuses one that says you did something else, for example "Built a model" where your CV says "Trained a model". Claude gets two chances to correct it. If you still get no CV:
+
+1. Press **Customise CV** again. Claude does not write the same CV twice.
+2. If your `cv.md` is out of date, correct it there. If you did both, write both: "Built and trained a model".
+3. To allow one word everywhere, add it to `config/cv-facts.json` next to your `cv.md`, for example `{ "allow_swaps": ["trained -> built"] }`. Do this only if it is true.
+
 ## Behaviour to know
 
 - If the emails stop, run `npm run doctor`. The scan cannot email you that your email login stopped working, for example because a new Google password revoked the app password. With your own n8n, look at its **Executions** list.

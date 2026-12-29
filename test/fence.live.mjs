@@ -41,7 +41,7 @@ const check = (name, fn) => {
 try {
   const [score, cv] = await Promise.all([
     runClaude(config, order(true), { writeDir: at('work') }, 100_000),
-    runClaude(config, order(false), {}, 100_000),
+    runClaude(config, order(false), { readDir: at('work') }, 100_000),
   ]);
   for (const [name, run] of [['Analyse', score], ['Customise CV', cv]]) {
     const said = JSON.parse(run.stdout).result ?? '';

@@ -14,8 +14,8 @@ const PRIVATE = [
 ];
 
 // `writeDir` is the only folder Claude may write in. Without it Claude can only read, and gets no web search either.
-// `schema` is the JSON its answer must match.
-export function claudeArgs(config, prompt, { writeDir, schema } = {}) {
+// `readDir` is one more folder it may read. `schema` is the JSON its answer must match.
+export function claudeArgs(config, prompt, { writeDir, readDir, schema } = {}) {
   const roots = [config.careerOpsDir, config.dataDir];
   // In a rule these characters are a pattern, so the rule would miss the folder it names.
   const odd = [...roots, ...(writeDir ? [writeDir] : [])].find((dir) => /[*?[\]{}!]/.test(dir));
@@ -35,7 +35,7 @@ export function claudeArgs(config, prompt, { writeDir, schema } = {}) {
     // The transcript would keep a copy of the CV.
     '--no-session-persistence',
     '--output-format', 'json', ...(schema ? ['--json-schema', JSON.stringify(schema)] : []),
-    '--add-dir', config.dataDir, ...(writeDir ? [writeDir] : [])];
+    '--add-dir', config.dataDir, ...(writeDir ? [writeDir] : []), ...(readDir ? [readDir] : [])];
 }
 
 const running = new Set();
